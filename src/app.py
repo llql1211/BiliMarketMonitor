@@ -92,7 +92,8 @@ IMAGE_TIMEOUT = 10  # 单张图等多久算失败（拉图不重试：留白总�
 IMAGE_WORKERS = 8  # 同时拉几张缩略图：多了反而更慢（见 ImageFetcher 的说明）
 
 # 双击缩略图看的大图：原图是 1280x1280、动辄 1MB 出头，720w 有 60 多 KB，
-# 铺满默认大小的预览窗口（约 860）正合适，再往上放大才见糊
+# 铺满默认大小的预览窗口（约 860）正合适，再往上放大才见糊。
+# 大图也走 thumbs 的磁盘缓存：key 是带这个后缀的完整地址，跟 96 的缩略图互不覆盖
 PREVIEW_SIZE = 720
 PREVIEW_SUFFIX = f"@{PREVIEW_SIZE}w_{PREVIEW_SIZE}h_85q.webp"
 PREVIEW_LOADING_TEXT = "正在加载大图…"
@@ -1312,7 +1313,7 @@ class ImageFetcher(QObject):
     failed = pyqtSignal(object)
 
     def __init__(self, cache=None, workers=IMAGE_WORKERS):
-        """cache：给了就把下回来的字节交给它存一份（缩略图落盘，见 thumbs.py）。"""
+        """cache：给了就把下回来的字节交给它存一份（缩略图 / 大图落盘，见 thumbs.py）。"""
         super().__init__()
         self.cache = cache
         self.workers = workers
@@ -2267,8 +2268,9 @@ class MainWindow(QMainWindow):
         self.image_fetcher.fetched.connect(self.OnImageFetched)
         self.image_fetcher.failed.connect(self.OnImageFailed)
         # 双击放大：另起一个 fetcher，因为它的 key 是预览请求号而不是地址。
-        # 共用一个的话，两种号会混在一个槽里分不清谁是谁
-        self.preview_fetcher = ImageFetcher()
+        # 共用一个的话，两种号会混在一个槽里分不清谁是谁。
+        # 它跟缩略图一样把字节落盘（key 带 PREVIEW_SUFFIX，不会盖掉 96 那张）
+        self.preview_fetcher = ImageFetcher(cache=thumbs.save)
         self.preview_fetcher.fetched.connect(self.OnPreviewFetched)
         self.preview_fetcher.failed.connect(self.OnPreviewFailed)
         self.preview_seq = 0     # 大图请求号的发号器，一次一张，回包靠它认领
@@ -3155,17 +3157,28 @@ class MainWindow(QMainWindow):
         name = self.rows[item_index]["entry"].name
         return self.OpenPreview(url, name or f"第 {item_index + 1} 件")
 
-    def OpenPreview(self, image_url, title=""):
-        """开一个预览窗口显示大图：看过的一张直接贴，没看过的后台去下。
+    def PreviewPixmap(self, data):
+        """大图字节 -> QPixmap（盘里那份和刚下回来那份都按同一标准判好坏）。"""
+        pixmap = QPixmap()
+        pixmap.loadFromData(data)
+        return None if pixmap.isNull() else pixmap
 
-        大图不并进 icons 那个缓存：那里存的是缩略图，混进 480 的大图之后，
-        同一个地址下次渲染缩略图时就会拿到大图（96 的格子塞 480 的图）。
+    def OpenPreview(self, image_url, title=""):
+        """开一个预览窗口显示大图：内存、磁盘有现成的就贴，没有才后台去下。
+
+        大图不并进 icons 那个缓存：那里存的是缩略图，混进 720 的大图之后，
+        同一个地址下次渲染缩略图时就会拿到大图（96 的格子塞 720 的图）。
+        磁盘那层也在 thumbs.py，key 带上 PREVIEW_SUFFIX 就跟缩略图分开了。
         """
         dialog = ImagePreviewDialog(title, self)
         dialog.show()
 
         pixmap = self.preview_images.get(image_url)
+        if pixmap is None:
+            # 坏文件（解不出图）当没有，走网络重下，那份字节也会被覆盖掉
+            pixmap = self.PreviewPixmap(thumbs.load(image_url + PREVIEW_SUFFIX))
         if pixmap is not None:
+            self.preview_images[image_url] = pixmap
             dialog.SetImage(pixmap)
             return dialog
 

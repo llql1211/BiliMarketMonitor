@@ -5375,6 +5375,63 @@ def test_second_look_reuses_the_downloaded_image(window, monkeypatch):
     assert dialog.label.text() == ""
 
 
+def test_preview_comes_from_the_disk_cache(window, monkeypatch, png_bytes):
+    """看过的图落盘了：内存缓存空着（等于重启一次）也直接贴盘里的，不下网。"""
+    w = window("10000008780 | 甲\n")
+    requested = _row_with_image(w, monkeypatch)
+    thumbs.save("https://img.test/a.jpg" + app_module.PREVIEW_SUFFIX, png_bytes)
+
+    dialog = w.PreviewRow(0)
+
+    assert requested == []
+    assert dialog.label.text() == ""
+    assert not dialog.label.pixmap().isNull()
+    assert w.preview_images["https://img.test/a.jpg"] is not None
+
+
+def test_bad_cached_preview_falls_back_to_the_network(window, monkeypatch):
+    """盘里那份解不出图（坏文件）就当没缓存，照常去下，回来会覆盖它。"""
+    w = window("10000008780 | 甲\n")
+    requested = _row_with_image(w, monkeypatch)
+    thumbs.save(
+        "https://img.test/a.jpg" + app_module.PREVIEW_SUFFIX,
+        b"<html>not an image</html>",
+    )
+
+    dialog = w.PreviewRow(0)
+
+    assert requested == [(1, "https://img.test/a.jpg" + app_module.PREVIEW_SUFFIX)]
+    assert dialog.label.text() == app_module.PREVIEW_LOADING_TEXT
+
+
+def test_downloaded_preview_is_saved_to_disk(window, wait_until, monkeypatch, png_bytes):
+    """大图下回来顺手落一份到盘里：关掉程序再开也不用重新拉。"""
+    w = window("10000008780 | 甲\n")
+    monkeypatch.setattr(w.image_fetcher, "fetch", lambda key, url: None)
+    w.store.upsert_item("10000008780", "甲", "https://img.test/a.jpg")
+    w.LoadWatchlist(w.watchlist_path)
+    monkeypatch.setattr(net, "get", lambda url, timeout=None: png_bytes)
+
+    dialog = w.PreviewRow(0)
+
+    assert wait_until(lambda: dialog.label.pixmap() is not None, timeout=5)
+    assert thumbs.load("https://img.test/a.jpg" + app_module.PREVIEW_SUFFIX) == png_bytes
+
+
+def test_a_cached_big_image_is_not_mistaken_for_a_thumbnail(window, monkeypatch, png_bytes):
+    """两种尺寸共用一个目录但 key 不同：盘里有大图，表格那格仍去下 96 那张。"""
+    w = window("10000008780 | 甲\n")
+    fetched = []
+    monkeypatch.setattr(w.image_fetcher, "fetch", lambda key, url: fetched.append(url))
+    monkeypatch.setattr(w.preview_fetcher, "fetch", lambda key, url: None)
+    thumbs.save("https://img.test/a.jpg" + app_module.PREVIEW_SUFFIX, png_bytes)
+    w.store.upsert_item("10000008780", "甲", "https://img.test/a.jpg")
+    w.LoadWatchlist(w.watchlist_path)
+
+    assert fetched == ["https://img.test/a.jpg" + app_module.IMAGE_SUFFIX]
+    assert w.table.item(0, app_module.COL_IMG).icon().isNull()
+
+
 def test_preview_failure_says_so_instead_of_loading_forever(window, monkeypatch):
     """大图下不下来时窗口里要有个交代，不能一直挂着「正在加载大图…」。"""
     w = window("10000008780 | 甲\n")

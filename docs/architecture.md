@@ -37,7 +37,7 @@ BiliMarketMonitor/
 │   ├── watchlist.txt.bak       # 写回前留的备份，只留第一次那份（不入库）
 │   ├── cache.db                # 本地缓存（首次运行自动生成，不入库）
 │   ├── cache.db.bad-<时间戳>    # 缓存损坏时的备份（自动改名留档，不入库）
-│   └── thumbs/                 # 缩略图磁盘缓存（自动生成，可随手删，不入库）
+│   └── thumbs/                 # 图片磁盘缓存：缩略图 + 大图（自动生成，可随手删，不入库）
 ├── src/                # 应用代码，11 个模块（见下）
 ├── tests/              # pytest 测试，界面走 offscreen（见「测试」）
 ├── tools/              # 开发/维护工具，不随程序分发（见 tools/README.md）
@@ -65,7 +65,7 @@ BiliMarketMonitor/
 | [src/net.py](../src/net.py) | 出网的唯一接缝：按线程复用 `requests.Session`，别处不再直接 import requests 发请求 | `net.get(url, timeout)`、`net.post(url, **kwargs)`、`net.get_response(url, **kwargs)`、`session()` |
 | [src/store.py](../src/store.py) | SQLite 缓存：随清单增删、损坏自愈 | `Store`（`sync` / `upsert_item` / `get_all` / `cached_deals`）、`default_db_path()` |
 | [src/theme.py](../src/theme.py) | 深浅两套 QSS、系统深浅色判断、Windows 标题栏配色、各处配色 | `apply_theme(app, dark)`、`qss_for(dark)`、`system_uses_dark()`、`apply_dark_title_bar(window, dark)` |
-| [src/thumbs.py](../src/thumbs.py) | 缩略图磁盘缓存：按图片地址存取、原子写、按数量上限清理 | `load(url)`、`save(url, data)`、`cache_dir()`、`path_for(url)` |
+| [src/thumbs.py](../src/thumbs.py) | 图片磁盘缓存（缩略图 + 大图）：按图片地址存取、原子写、按数量上限清理 | `load(url)`、`save(url, data)`、`cache_dir()`、`path_for(url)` |
 | [src/notifier.py](../src/notifier.py) | 企业微信群机器人推送：只管把一条 markdown 发出去 | `Notifier`（`send` / `sent` / `failed`）、`_post_wecom(...)` |
 
 几点值得单独记住：
@@ -150,7 +150,10 @@ data/watchlist.txt
 - **缩略图比价格多一层磁盘缓存**，走的是另一条支线：`SetThumbnail(row, url)` 先看内存
   `icons`，再看 `data/thumbs/`，两边都没有才排进 `ImageFetcher` 的队列；同一张图被几行共用
   只下一次（回来的 key 是地址，贴之前按 `row_images` 核对行号）。判据与上限见
-  「清单与缓存 → 缩略图」。
+  「清单与缓存 → 图片」。
+- **大图跟缩略图共用盘上这个目录**：`OpenPreview()` 先看内存 `preview_images`，再看
+  `data/thumbs/`（key 带 `PREVIEW_SUFFIX`，不会盖掉 96 的缩略图），都没有才让
+  `preview_fetcher` 去下，回来的字节顺手落盘。所以看过的图关掉程序再开还在。
 
 ### 设置改完怎么生效
 
@@ -308,13 +311,17 @@ data/watchlist.txt
 - 自愈三档：库文件损坏 → 改名成 `cache.db.bad-<时间戳>` 后重建空库；目录不存在 → 自己建；
   连库都开不了（权限之类）→ 退到内存库，本次运行照常可用。全都记进 `notes`。
 
-**缩略图 `data/thumbs/`**（`thumbs.py`）
+**图片 `data/thumbs/`**（`thumbs.py`）
 
 - 文件名是**图片完整地址（含 CDN 裁剪后缀）的 sha1 前 16 位** + `.img`，内容就是下载回来的原始字节。
-  地址带后缀是有意的：`IMAGE_SIZE` 一改就是另一个地址，旧盘上那份自动作废，不用另写版本号。
-- 三层缓存各管一段：内存里的 `icons`（表格重画）、`pending_images`（同一张图只下一次）、磁盘（**重启**）。
-  第三层是为了网络抖动时「下过的图照样立刻能看见」——实测 225 行、盘里都有时，图标在
-  `LoadWatchlist` 里就贴完了（约 0.2s，零网络请求），没有这层要等 2.5s。
+  地址带后缀是有意的：`IMAGE_SIZE` / `PREVIEW_SIZE` 一改就是另一个地址，旧盘上那份自动作废，
+  不用另写版本号；96 的缩略图和 720 的大图也因此是两个 key，谁也别想盖掉谁。
+- 缩略图三层缓存各管一段：内存里的 `icons`（表格重画）、`pending_images`（同一张图只下一次）、
+  磁盘（**重启**）。第三层是为了网络抖动时「下过的图照样立刻能看见」——实测 225 行、盘里都有时，
+  图标在 `LoadWatchlist` 里就贴完了（约 0.2s，零网络请求），没有这层要等 2.5s。
+- 大图是内存 `preview_images` + 同一份磁盘：`OpenPreview()` 查盘，没命中才让 `preview_fetcher`
+  去下；它的 `cache=thumbs.save` 把字节落到跟缩略图同一个目录，只是 key 换成 `PREVIEW_SUFFIX`。
+  `ImageFetcher` 存盘在发信号之前，所以窗口刚贴上图时盘里那份已经写好了。
 - 写入是**先 `.part` 再 `os.replace`** 的原子写，读到坏文件（`OSError` 或解不出图）一律当没有，
   退回网络重下；空字节不落盘——失败的那次不该在盘上留个空壳，否则下次启动会一直拿着它当缓存。
 - 上限 `MAX_FILES = 2000` 个，每存 100 个按 mtime 清一次最旧的（只清理 `*.img`，别的手写文件不动）。
@@ -608,6 +615,7 @@ GET https://mall.bilibili.com/mall-c-search/items/info?itemsId=<item_id>&shopId=
 | 写 `config.toml` 失败（只读、盘满） | 弹一句提示，本次改的都不生效（主题也不换）；内存里的配置不动，省得跟文件对不上 |
 | 推送发不出去（网络、webhook 被删、地址填错） | 控制台打一行带原因，状态栏在后面接一句「企业微信推送失败：…」；**不弹窗**，抓取结果照旧 |
 | 原生标题栏没法跟着主题变（非 Windows、老系统、窗口已销毁） | 保留系统默认标题栏，控制台打一行原因；窗口内容与主题照常 |
+| 缓存的图片损坏、目录被删或写不进去（盘满、没权限） | 当没缓存，退回网络重下；写不进去就只显示这一次，都不提示——缓存只是加速层 |
 
 留痕的路子是同一个：`store` 和 `links` 的公开操作都收一个 `notes` 列表（不传就只静默降级），
 模块往里面 append，`app` 取走后拼成一句话送进状态栏。区别是 `store` 自己持有 `notes`
@@ -670,7 +678,7 @@ pixi run test           # 等价于 pixi run python -m pytest
 
 | 测试文件 | 覆盖 |
 | --- | --- |
-| [tests/test_app.py](../tests/test_app.py) | 主窗口渲染与按钮流程、分类表头/行号映射/右键移动、`PollerThread`、缩略图（内存/磁盘两层缓存、同一张图合并成一次下载、失败后重试、重排后不贴错行）、总结窗口、通知触发与合并、设置窗口的保存与即时生效 |
+| [tests/test_app.py](../tests/test_app.py) | 主窗口渲染与按钮流程、分类表头/行号映射/右键移动、`PollerThread`、缩略图（内存/磁盘两层缓存、同一张图合并成一次下载、失败后重试、重排后不贴错行）、大图缓存（命中盘不发请求、坏文件退回网络、下回来落盘、不跟缩略图串）、总结窗口、通知触发与合并、设置窗口的保存与即时生效 |
 | [tests/test_client.py](../tests/test_client.py) | 请求形态与各类失败的统一出口 |
 | [tests/test_config.py](../tests/test_config.py) | 配置优先级、逐项校验、单值校验与写回（只改传进来的项、保留注释） |
 | [tests/test_links.py](../tests/test_links.py) | 清单解析、去重、规范化回写 |
@@ -716,7 +724,8 @@ pixi run shot           # 出图在 tmp/out/，每个场景深色/浅色各一�
 | 「主商品已删」的行怎么标自营 | `parser._self_hint()`（读 `clusterServiceFloorVO.services`）；并进店铺结果在 `PollerThread._attach_shop`，旧缓存靠 `OnResultReady` 补 |
 | 商品名前面那个徽标、第二行店名 | `app.NameDelegate`（绘制）与 `app.ApplyNameCell` / `ShopOf`（填数据）、`app.NAME_SELF_ROLE` 等 role；徽标底色在 `theme.SELF_BADGE_COLOR` |
 | 要发一个新请求 / 改连接与超时的行为 | `net.py`（不许在别处直接 `requests.get`，否则又变回一次一张新连接）；拦网络的测试在 `tests/conftest.py` 的 `_offline` |
-| 缩略图的尺寸、并发数、磁盘缓存上限 | `app.IMAGE_SIZE` / `IMAGE_SUFFIX` / `IMAGE_WORKERS`（改 `IMAGE_SIZE` 会让盘上旧缓存自动作废）、`thumbs.MAX_FILES` |
+| 缩略图/大图的尺寸、并发数、磁盘缓存上限 | `app.IMAGE_SIZE` / `PREVIEW_SIZE` / `IMAGE_WORKERS`（改尺寸会让盘上对应缓存自动作废）、`thumbs.MAX_FILES` |
+| 大图看过的图怎么缓存 | `app.OpenPreview()` / `PreviewPixmap()`、`preview_fetcher` 的 `cache=thumbs.save`，key 是 `image_url + PREVIEW_SUFFIX` |
 | 成交判「新增」的算法 | `app.new_deals()` / `_aged_from()` |
 | 「查看上次总结」按钮、快照留多久 | `app.ShowSummary()` / `app.OnShowLastSummary()` / `app._OpenSummaryDialog()`；顶部按钮在 `InitUI()` 的 `info_bar` 里 |
 | 总结里的商品名能不能点、点了跳哪儿 | 链接在 `app._name_html()`（scheme 是 `SUMMARY_ITEM_SCHEME`），信号在 `SummaryDialog.name_clicked`，跳转在 `MainWindow.OnSummaryItemClicked()`；最小化时先 `RestoreMainWindow()` |
