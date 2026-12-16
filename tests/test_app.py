@@ -297,6 +297,7 @@ def test_pending_row_renders_placeholders(window):
     link = w.table.item(0, app_module.COL_LINK)
     assert link.text() == "打开"
     assert link.toolTip() == "https://example.test/detail?clusterId=10000008780"
+    assert link.foreground().color().name() == theme.link_color(w.dark).name()
     assert w.row_urls[0] == link.toolTip()
 
 

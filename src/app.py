@@ -129,15 +129,15 @@ COL_IMG, COL_NAME, COL_PRICE, COL_LOW, COL_EXPECT, COL_REF, COL_AVG = (
     1, 2, 3, 4, 5, 6, 7
 )
 COL_DEAL_BASE = 8  # 成交① 占 8/9/10 三列
-COL_LINK = 11
-COL_TREND = 12  # 单击「点击」打开该商品的历史价格/成交走势窗口
+COL_TREND = 11  # 单击「点击」打开该商品的历史价格/成交走势窗口
+COL_LINK = 12
 
 # 没有单独的「ID」列：11 位 clusterID 横着要占一百来像素，纵着折两行也要六七十，
 # 而它日常没人看——那点宽度给商品名更值。真要核对某一行是哪个商品，悬停商品名
 # 那格会连 ID 一起报（见 FillRow），也可以直接看 data/watchlist.txt 里的
 #「clusterId | 名称」。
 HEADERS = ["收藏", "图片", "商品名", "现价", "史低价", "预期价", "原价",
-           "近30天均价", "成交1", "成交2", "成交3", "链接", "近期趋势"]
+           "近30天均价", "成交1", "成交2", "成交3", "近期趋势", "链接"]
 
 PENDING_TEXT = "…"      # 等待抓取
 NO_DATA_TEXT = "—"      # 无数据
@@ -3602,7 +3602,12 @@ class MainWindow(QMainWindow):
 
         url = links.build_detail_url(cluster_id, self.config["detail_url_template"])
         self.row_urls[row] = url
-        link_item = self.MakeCell("打开", tooltip=url, align=Qt.AlignCenter)
+        link_item = self.MakeCell(
+            "打开",
+            tooltip=url,
+            align=Qt.AlignCenter,
+            color=theme.link_color(self.dark),
+        )
         link_item.setData(Qt.UserRole, url)
         self.table.setItem(row, COL_LINK, link_item)
         trend_item = self.MakeCell(
