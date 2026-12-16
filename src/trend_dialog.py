@@ -25,7 +25,7 @@ RANGES = (("最近 30 天", 30), ("最近 90 天", 90), ("全部", None))
 EMPTY_TEXT = "还没有历史数据。抓取几次之后，这里会出现\n本机每天看到的最低价，以及成交均价和成交量的走势。"
 
 # 绘图区留白；paintEvent 和鼠标命中测试共用，避免两处对不上
-PLOT_LEFT, PLOT_RIGHT, PLOT_TOP, PLOT_BOTTOM = 54, 52, 70, 26
+PLOT_LEFT, PLOT_RIGHT, PLOT_TOP, PLOT_BOTTOM = 54, 52, 84, 26
 
 
 def _yuan(fen) -> str:
@@ -47,12 +47,14 @@ class TrendCanvas(QWidget):
         super().__init__(parent)
         self.dark = dark
         self.rows = []
+        self.lowest_fen = None
         self.hover_index = None
         self.setMinimumSize(520, 380)
         self.setMouseTracking(True)
 
-    def set_rows(self, rows):
+    def set_rows(self, rows, lowest_fen=None):
         self.rows = list(rows or [])
+        self.lowest_fen = lowest_fen
         if self.hover_index is not None and self.hover_index >= len(self.rows):
             self.hover_index = None
         self.update()
@@ -71,6 +73,8 @@ class TrendCanvas(QWidget):
             count = row.get("count")
             if count:
                 values.append(row["sum_fen"] / count / 100)
+        if self.lowest_fen is not None:
+            values.append(self.lowest_fen / 100)
         return values
 
     def _volume_values(self):
@@ -91,7 +95,7 @@ class TrendCanvas(QWidget):
             return
 
         width, height = self.width(), self.height()
-        # 价格和成交量共用一张图：左轴 ¥，右轴笔数；top 留出四行图例
+        # 价格和成交量共用一张图：左轴 ¥，右轴笔数；top 留出五行图例
         left, right, top, bottom = (
             PLOT_LEFT, PLOT_RIGHT, PLOT_TOP, PLOT_BOTTOM
         )
@@ -179,6 +183,16 @@ class TrendCanvas(QWidget):
                 local_points.append(y_price(row["sum_fen"] / row["count"] / 100))
         self._line(painter, xs, local_points, theme.trend_local_color(self.dark), 1.4)
 
+        # 史低价（缓存里历次抓到的最低现价）：横贯整张图的虚线，
+        # 不随上方范围切换而变；轴范围已把它算进去，不会画到框外。
+        if self.lowest_fen is not None:
+            lowest_y = y_price(self.lowest_fen / 100)
+            pen = QPen(theme.trend_low_color(self.dark))
+            pen.setStyle(Qt.DashLine)
+            pen.setWidthF(1.4)
+            painter.setPen(pen)
+            painter.drawLine(plot.x, lowest_y, plot.x + plot.w, lowest_y)
+
         # 日期刻度：密的时候隔几个画一个，避免糊成一片
         every = max(1, (count + 7) // 8)
         painter.setPen(label_color)
@@ -225,13 +239,22 @@ class TrendCanvas(QWidget):
         font = painter.font()
         font.setPointSize(8)
         painter.setFont(font)
-        for text, color, dy in (
-            ("在售最低价（本机观测）", theme.trend_low_color(self.dark), 0),
-            ("成交均价（官方，左轴 ¥）", theme.trend_official_color(self.dark), 13),
-            ("本机整理（仅无官方数据时）", theme.trend_local_color(self.dark), 26),
-            ("成交量（官方，右轴 笔）", theme.trend_volume_color(self.dark), 39),
-        ):
-            painter.setPen(QPen(color))
+        items = [
+            ("在售最低价（本机观测）", theme.trend_low_color(self.dark), 0, False),
+            ("成交均价（官方，左轴 ¥）", theme.trend_official_color(self.dark), 13, False),
+            ("本机整理（仅无官方数据时）", theme.trend_local_color(self.dark), 26, False),
+            ("成交量（官方，右轴 笔）", theme.trend_volume_color(self.dark), 39, False),
+        ]
+        if self.lowest_fen is not None:
+            items.append((
+                f"史低价（本机历次最低） {_yuan(self.lowest_fen)}",
+                theme.trend_low_color(self.dark), 52, True,
+            ))
+        for text, color, dy, dashed in items:
+            pen = QPen(color)
+            if dashed:
+                pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
             painter.drawLine(x, y + dy + 5, x + 18, y + dy + 5)
             painter.setPen(theme.muted_color(self.dark))
             painter.drawText(x + 23, y + dy, 240, 14, Qt.AlignLeft, text)
@@ -359,8 +382,8 @@ class TrendDialog(QDialog):
         return self.combo.currentData()
 
     def reload(self):
-        rows, note = self.provider(self.selected_days())
-        self.canvas.set_rows(rows)
+        rows, lowest_fen, note = self.provider(self.selected_days())
+        self.canvas.set_rows(rows, lowest_fen)
         local_days = sum(1 for row in rows if row.get("count"))
         official_days = sum(1 for row in rows if row.get("avg_fen") is not None)
         checked = sum(1 for row in rows if row.get("verified"))

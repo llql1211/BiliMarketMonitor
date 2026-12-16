@@ -86,16 +86,19 @@ def test_trend_dialog_shows_rows_and_ranges(qapp):
 
     def provider(days):
         seen.append(days)
-        return _rows_demo(), ""
+        return _rows_demo(), 700, ""
 
     dialog = trend_dialog.TrendDialog("测试商品", "1", provider, False)
     assert "本机成交 2 天" in dialog.info.text()
     assert "官方日线 2 天" in dialog.info.text()
     assert "历史库" not in dialog.info.text()
+    assert dialog.canvas.lowest_fen == 700
     dialog.combo.setCurrentIndex(1)
     qapp.processEvents()
     assert seen[-1] == 90
+    assert dialog.canvas.lowest_fen == 700  # 切范围不改变全部日期的史低
     dialog.canvas.repaint()
+    assert 7.0 in dialog.canvas._price_values()  # 史低落在价格轴范围内
     dialog.canvas.set_dark(True)
     dialog.close()
     dialog.deleteLater()
@@ -110,6 +113,7 @@ def test_trend_dialog_opens_from_window_and_clears(window, qapp, msgboxes, monke
     dialog = w.trend_dialog
     assert dialog is not None and dialog.isVisible()
     assert "测试商品" in dialog.windowTitle()
+    assert dialog.canvas.lowest_fen == 770  # 史低参考线取自 cache.db 的史低价列
 
     dialog.btn_clear_item.click()
     assert msgboxes[-1]["kind"] == "question"
@@ -122,6 +126,22 @@ def test_trend_dialog_opens_from_window_and_clears(window, qapp, msgboxes, monke
     dialog.close()
     qapp.processEvents()
     assert w.trend_dialog is None
+    flush_deferred_deletes(qapp)
+
+
+def test_trend_lowest_line_uses_cache_lowest_price(window, qapp):
+    """史低虚线取「史低价」列，而不是从历史库逐日最低价另算一遍。"""
+    w = _window(window)
+    w.store.upsert_item(
+        "10000008780", "测试商品", None,
+        price_text="¥7.70", lowest_price="¥6.50",
+    )
+    w.table.selectRow(0)
+    w.OnShowTrend()
+    dialog = w.trend_dialog
+    assert dialog.canvas.lowest_fen == 650
+    dialog.close()
+    qapp.processEvents()
     flush_deferred_deletes(qapp)
 
 

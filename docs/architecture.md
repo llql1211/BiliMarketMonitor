@@ -755,7 +755,7 @@ pixi run shot           # 出图在 tmp/out/，每个场景深色/浅色各一�
 | 缩略图/大图的尺寸、并发数、磁盘缓存上限 | `app.IMAGE_SIZE` / `PREVIEW_SIZE` / `IMAGE_WORKERS`（改尺寸会让盘上对应缓存自动作废）、`thumbs.MAX_FILES` |
 | 大图看过的图怎么缓存 | `app.OpenPreview()` / `PreviewPixmap()`、`preview_fetcher` 的 `cache=thumbs.save`，key 是 `image_url + PREVIEW_SUFFIX` |
 | 成交判「新增」的算法 | `app.new_deals()` / `_aged_from()` |
-| 走势图里的成交去重、归日、灰转粉判据 | `history.observations()` / `match_deals()` / `estimate_day()` / `verified()`；落库在 `history_store.record_fetch()`；出图在 `trend_dialog.TrendCanvas` |
+| 走势图里的成交去重、归日、灰转粉判据 | `history.observations()` / `match_deals()` / `estimate_day()` / `verified()`；落库在 `history_store.record_fetch()`；史低参考线取 `store.items.lowest_price`；出图在 `trend_dialog.TrendCanvas` |
 | 表格里打开走势的入口 | `COL_TREND` / `HEADERS`（`app.py`），单元格在 `FillRow()`，单击在 `OnCellClick()`；右键同一功能在 `OnTableContextMenu()` |
 | 历史数据存哪儿、怎么清 | `history_store.HistoryStore`（`history.db`），清除入口在 `app.ClearTrendHistory()`；缓存同步不碰它 |
 | 「查看上次总结」按钮、快照留多久 | `app.ShowSummary()` / `app.OnShowLastSummary()` / `app._OpenSummaryDialog()`；顶部按钮在 `InitUI()` 的 `info_bar` 里 |

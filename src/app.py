@@ -2923,8 +2923,10 @@ class MainWindow(QMainWindow):
 
         def provider(days):
             rows = self.history.series(cluster_id, days)
-            note = self.Note(self.history.notes)
-            return rows, note
+            record = self.store.get_item(cluster_id) or item["record"] or {}
+            lowest_fen = parser.price_fen(record.get("lowest_price"))
+            note = self.Note(self.history.notes, self.store.notes)
+            return rows, lowest_fen, note
 
         dialog = trend_dialog.TrendDialog(
             name, cluster_id, provider, self.dark,

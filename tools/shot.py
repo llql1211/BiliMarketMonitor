@@ -548,7 +548,7 @@ def _trend_dialog(dark):
         rows.append(row)
 
     def provider(_days):
-        return rows, ""
+        return rows, 700, ""
 
     dialog = trend_dialog.TrendDialog(
         "【Q版亚克力摆件】明日方舟 雪域破晓", "10000011569",
