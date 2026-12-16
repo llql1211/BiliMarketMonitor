@@ -11,6 +11,9 @@ tmp/
 data/cache.db
 data/cache.db-*
 data/cache.db.bad-*
+data/history.db
+data/history.db-*
+data/history.db.bad-*
 data/config.toml
 data/config.toml.bak
 data/watchlist.txt

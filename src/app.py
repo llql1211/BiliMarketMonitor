@@ -77,6 +77,7 @@ from PyQt5.QtWidgets import (
 
 import client
 import config
+import history_store
 import links
 import net
 import notifier
@@ -85,6 +86,7 @@ import settings
 import store
 import theme
 import thumbs
+import trend_dialog
 
 IMAGE_SIZE = 96  # 缩略图边长（配合 CDN 裁剪后缀减小流量）
 IMAGE_SUFFIX = f"@{IMAGE_SIZE}w_{IMAGE_SIZE}h_85q.webp"
@@ -128,13 +130,14 @@ COL_IMG, COL_NAME, COL_PRICE, COL_LOW, COL_EXPECT, COL_REF, COL_AVG = (
 )
 COL_DEAL_BASE = 8  # 成交① 占 8/9/10 三列
 COL_LINK = 11
+COL_TREND = 12  # 单击「点击」打开该商品的历史价格/成交走势窗口
 
 # 没有单独的「ID」列：11 位 clusterID 横着要占一百来像素，纵着折两行也要六七十，
 # 而它日常没人看——那点宽度给商品名更值。真要核对某一行是哪个商品，悬停商品名
 # 那格会连 ID 一起报（见 FillRow），也可以直接看 data/watchlist.txt 里的
 #「clusterId | 名称」。
 HEADERS = ["收藏", "图片", "商品名", "现价", "史低价", "预期价", "原价",
-           "近30天均价", "成交1", "成交2", "成交3", "链接"]
+           "近30天均价", "成交1", "成交2", "成交3", "链接", "近期趋势"]
 
 PENDING_TEXT = "…"      # 等待抓取
 NO_DATA_TEXT = "—"      # 无数据
@@ -2217,6 +2220,12 @@ class MainWindow(QMainWindow):
         # 构造阶段的提示（例如缓存库损坏已备份重建）要先留下来：
         # 后面任何一次正式操作都会清空 store.notes
         self.store_warnings = list(self.store.notes)
+        # 历史走势单独放一个库：清缓存、清单同步都不该带走长期历史；
+        # 这个库坏了也只是从下一次抓取重新攒，不影响当前价格与通知
+        self.history = history_store.HistoryStore(
+            history_store.default_history_db_path()
+        )
+        self.history_warnings = list(self.history.notes)
         self.last_note = ""      # 最近一次子模块降级提示的文案，供状态栏拼接
         self.watchlist_path = links.default_watchlist_path()
         self.watch_entries = []  # List[links.LinkEntry]，来自 watchlist.txt
@@ -2260,6 +2269,7 @@ class MainWindow(QMainWindow):
         self.run_paused_at = None
         self.run_elapsed = 0.0   # 收尾时算好存下来：总结窗口换主题重渲染时要拿它
         self.summary_dialog = None  # 最近一次弹的总结窗口，切主题时要跟着重画
+        self.trend_dialog = None    # 当前打开的历史走势窗口
         # 最近一次正常跑完的总结快照（见 ShowSummary / OnShowLastSummary）。
         # 只留一份，不做栈：用户要的是「刚才那轮」，回溯更远的靠表格即可
         self.last_summary = None
@@ -2474,11 +2484,15 @@ class MainWindow(QMainWindow):
         for col in (COL_DEAL_BASE, COL_DEAL_BASE + 1, COL_DEAL_BASE + 2):
             header.resizeSection(col, 110)
         header.resizeSection(COL_LINK, 60)
+        header.resizeSection(COL_TREND, 70)
         # 商品名占剩余全部横向空间
         header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
         # 模板说明挂在「链接」列头上。以前是挂在主窗口上的，但 Qt 找 tooltip 会沿
         # 父链上溯，于是每个没设自己 tooltip 的单元格都会弹它。
         self.table.horizontalHeaderItem(COL_LINK).setToolTip(self.LinkHeaderTip())
+        self.table.horizontalHeaderItem(COL_TREND).setToolTip(
+            "点每行那格「点击」，查看本机每天的最低价与成交均价/成交量走势"
+        )
         self.table.horizontalHeaderItem(COL_FAVORITE).setToolTip(FAVORITE_HEADER_TIP)
         self.table.horizontalHeaderItem(COL_LOW).setToolTip(LOWEST_HEADER_TIP)
         self.table.horizontalHeaderItem(COL_EXPECT).setToolTip(EXPECTED_HEADER_TIP)
@@ -2872,6 +2886,9 @@ class MainWindow(QMainWindow):
             self.table.clearSelection()
             self.table.selectRow(row)
         menu = QMenu(self)
+        trend_action = menu.addAction("查看价格走势…")
+        trend_action.triggered.connect(self.OnShowTrend)
+        menu.addSeparator()
         move_menu = menu.addMenu("移动到分类")
         for category in self.categories:
             action = move_menu.addAction(f"{category}（末尾）")
@@ -2883,6 +2900,80 @@ class MainWindow(QMainWindow):
         delete_action.triggered.connect(self.OnDeleteSelected)
         menu.exec_(self.table.viewport().mapToGlobal(pos))
         menu.deleteLater()
+
+    def OnShowTrend(self):
+        """右键「查看价格走势」：只读窗口，不触发抓取、不改清单。"""
+        item_index = None
+        for index in self.table.selectedIndexes():
+            item_index = self.ItemIndexAt(index.row())
+            if item_index is not None:
+                break
+        if item_index is None:
+            QMessageBox.information(self, "提示", "请先选中要查看的商品。")
+            return
+        item = self.rows[item_index]
+        cluster_id = item["entry"].cluster_id
+        name = (
+            item["entry"].name
+            or (item["record"] or {}).get("name")
+            or cluster_id
+        )
+        if self.trend_dialog is not None:
+            self.trend_dialog.close()
+
+        def provider(days):
+            rows = self.history.series(cluster_id, days)
+            note = self.Note(self.history.notes)
+            return rows, note
+
+        dialog = trend_dialog.TrendDialog(
+            name, cluster_id, provider, self.dark,
+            self,
+        )
+        dialog.clear_item_requested.connect(
+            lambda _checked=False: self.ClearTrendHistory(dialog, cluster_id, name)
+        )
+        dialog.clear_all_requested.connect(
+            lambda _checked=False: self.ClearTrendHistory(dialog, None, "")
+        )
+        dialog.finished.connect(lambda: self._TrendClosed(dialog))
+        self.trend_dialog = dialog
+        dialog.show()
+
+    def ClearTrendHistory(self, dialog, cluster_id, name):
+        """清除历史要确认：删掉就攒不回来了，但缓存和清单一点不动。"""
+        if cluster_id is None:
+            title, text = "清除全部历史", (
+                "清空整个历史库？\n\n"
+                "本机最低价、官方日线和本机整理的成交走势都会删掉，且无法恢复。\n"
+                "监视清单、预期价、缓存里的当前价格和通知设置不受影响。"
+            )
+        else:
+            title, text = "清除历史", (
+                f"清除「{name}」的全部历史？\n\n"
+                "删除后只能从下一次抓取重新积累，旧数据无法恢复。\n"
+                "清单和缓存不受影响。"
+            )
+        answer = QMessageBox.question(
+            self, title, text, QMessageBox.Yes | QMessageBox.No, QMessageBox.No
+        )
+        if answer != QMessageBox.Yes:
+            return
+        ok = (
+            self.history.clear_all() if cluster_id is None
+            else self.history.clear_item(cluster_id)
+        )
+        note = self.Note(self.history.notes)
+        if ok:
+            dialog.reload()
+            self.progress_label.setText("历史数据已清除" + note)
+        else:
+            self.progress_label.setText("历史数据清除失败" + note)
+
+    def _TrendClosed(self, dialog):
+        if self.trend_dialog is dialog:
+            self.trend_dialog = None
+        dialog.deleteLater()
 
     def MoveSelectedToCategory(self, category):
         """把选中的商品移到目标分类末尾，写回清单；失败则整批回滚。"""
@@ -3512,6 +3603,13 @@ class MainWindow(QMainWindow):
         link_item = self.MakeCell("打开", tooltip=url, align=Qt.AlignCenter)
         link_item.setData(Qt.UserRole, url)
         self.table.setItem(row, COL_LINK, link_item)
+        trend_item = self.MakeCell(
+            "点击",
+            tooltip="打开历史价格与成交走势（本机最低价 / 官方均价 / 成交量）",
+            align=Qt.AlignCenter,
+            color=theme.link_color(self.dark),
+        )
+        self.table.setItem(row, COL_TREND, trend_item)
 
     def ApplyNameCell(self, row, item):
         """重画商品名那一格：名字、自营徽标、第二行店名、悬停提示，四处一起改。
@@ -4293,6 +4391,11 @@ class MainWindow(QMainWindow):
                 deals=result["deals"],
                 shop=shop,
             )
+            # 历史走势：同一份响应里已经带回官方日线和完整近期成交，
+            # 不需要再发请求。写失败只记一句，不影响价格、到价和通知。
+            self.history.record_fetch(cluster_id, result, time.time())
+            if self.history.notes:
+                self.last_note += self.Note(self.history.notes)
             # 这件商品还没有确认基线（新加进来的，或者库里从没确认过）：把这次抓到的
             # 样子记成基线，往后累积才有"相对什么"可比。这一笔不算确认——全局那个
             # 确认时刻不动，顶部该停在「尚未确认」（见 store.init_ack_if_empty）。
@@ -4698,6 +4801,9 @@ class MainWindow(QMainWindow):
             url = self.row_urls.get(row)
             if url:
                 webbrowser.open(url)
+        elif col == COL_TREND:
+            self.table.selectRow(row)  # 走势窗口按选中行取商品，先选中再打开
+            self.OnShowTrend()
         elif col == COL_FAVORITE:
             self.ToggleFavorite(row)
 
@@ -4929,6 +5035,8 @@ class MainWindow(QMainWindow):
         # 总结窗口还没关的话，涨跌那几格的颜色也得跟着换（它不在表格的重画范围内）
         if self.summary_dialog is not None and self.summary_dialog.isVisible():
             self.summary_dialog.SetDark(self.dark)
+        if self.trend_dialog is not None and self.trend_dialog.isVisible():
+            self.trend_dialog.set_dark(self.dark)
 
     # ---------------- 设置 ----------------
 
@@ -5032,9 +5140,15 @@ class MainWindow(QMainWindow):
             print(f"[config] {warning}")
         for warning in self.store_warnings:
             print(f"[cache] {warning}")
+        for warning in self.history_warnings:
+            print(f"[history] {warning}")
         if self.store_warnings:
             self.progress_label.setText(
                 self.progress_label.text() + "；" + "；".join(self.store_warnings)
+            )
+        if self.history_warnings:
+            self.progress_label.setText(
+                self.progress_label.text() + "；" + "；".join(self.history_warnings)
             )
 
     def closeEvent(self, event):
@@ -5044,6 +5158,7 @@ class MainWindow(QMainWindow):
         self.auto_poll_due_wall = None
         self._ClosePollers()
         self.store.close()
+        self.history.close()
         # 拉图的线程也停一停：它们收尾后还会往这个窗口发信号，而槽里抛异常在
         # PyQt 下是直接 abort 进程的（同 AckAt）；排着队的那几百张也就此丢掉
         self.image_fetcher.stop()

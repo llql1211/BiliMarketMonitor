@@ -32,6 +32,7 @@ if str(SRC) not in sys.path:
 
 import client  # noqa: E402
 import config  # noqa: E402
+import history_store  # noqa: E402
 import links  # noqa: E402
 import store  # noqa: E402
 
@@ -48,7 +49,9 @@ request_timeout_seconds = 1.0
 
 # 监视器开着的时候，这几样是它自己在写：每抓一轮就落一次盘，指纹必然变。
 # 拿它们跟测试写入做区分是不可能的，所以程序开着时干脆不比这几样。
-_APP_WRITES_WHILE_RUNNING = ("cache.db", "watchlist.txt", "thumbs/")
+_APP_WRITES_WHILE_RUNNING = (
+    "cache.db", "history.db", "watchlist.txt", "thumbs/",
+)
 
 
 def _app_is_running() -> bool:
@@ -193,6 +196,10 @@ def data_files(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "data_dir", lambda: str(data_dir))
     monkeypatch.setattr(links, "_data_dir", lambda: str(data_dir))
     monkeypatch.setattr(store, "default_db_path", lambda: str(data_dir / "cache.db"))
+    monkeypatch.setattr(
+        history_store, "default_history_db_path",
+        lambda: str(data_dir / "history.db"),
+    )
     return data_dir
 
 

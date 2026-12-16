@@ -1,0 +1,198 @@
+"""历史走势：抓取落库、走势窗口、清除历史的界面测试（全程离线、临时 data/）。"""
+
+import pytest
+from PyQt5.QtCore import Qt
+from PyQt5.QtWidgets import QMessageBox
+
+import app as app_module
+import history
+import history_store
+import theme
+import trend_dialog
+from conftest import flush_deferred_deletes
+
+
+def _result(price="¥7.70", chart=True, deals=True):
+    data = {
+        "clusterBasicInfoFloorVO": {"clusterName": "测试商品"},
+        "clusterPriceFloorVO": {"priceTag": {"firstPrice": price}},
+        "clusterHeaderFloorVO": {"clusterImgList": ["//i0.hdslb.com/a.jpg"]},
+    }
+    recent = {"avgPrice": "¥7.37"}
+    if chart:
+        recent["chartData"] = {
+            "chartPoints": [
+                {"dateLabel": "11-20", "avgPrice": "¥7", "volume": 2},
+                {"dateLabel": "11-24", "avgPrice": "¥8.67", "volume": 3},
+            ]
+        }
+    if deals:
+        recent["recentDeals"] = [
+            {"dealPrice": "¥7.70", "dealTime": "2天前",
+             "userName": "变***", "userAvatar": "https://x/a.jpg"},
+        ]
+    data["clusterRecentBuyFloorVO"] = recent
+    return app_module.parser.parse_cluster({"success": True, "data": data})
+
+
+def _window(window, watchlist="10000008780 | 测试商品\n"):
+    w = window(watchlist)
+    w.LoadWatchlist(w.watchlist_path)
+    return w
+
+
+def _rows_demo():
+    return [
+        {"day": 20410, "label": "11-18", "low_fen": None, "avg_fen": 700,
+         "volume": 2, "count": None, "sum_fen": None, "complete": 1,
+         "verified": False},
+        {"day": 20412, "label": "11-20", "low_fen": 740, "avg_fen": 737,
+         "volume": 3, "count": 3, "sum_fen": 2211, "complete": 1,
+         "verified": True},
+        {"day": 20414, "label": "11-22", "low_fen": 770, "avg_fen": None,
+         "volume": None, "count": 1, "sum_fen": 770, "complete": 0,
+         "verified": False},
+    ]
+
+
+def test_parse_keeps_chart_and_full_deals():
+    result = _result()
+    assert len(result["chart_points"]) == 2
+    assert len(result["recent_deals_full"]) == 1
+    assert result["recent_deals_full"][0]["time"] == "2天前"
+
+
+def test_fetch_writes_history_without_extra_request(window, data_files):
+    w = _window(window)
+    w.OnResultReady(0, _result())
+    rows = w.history.series("10000008780")
+    days = {r["day"] for r in rows}
+    assert len(rows) >= 3  # 官方两点 + 本机最低价 + 本机成交
+    assert any(r.get("low_fen") == 770 for r in rows)
+    assert any(r.get("avg_fen") == 867 for r in rows)
+    assert any(r.get("count") == 1 for r in rows)
+    assert days  # 真的按日期存了
+    assert (data_files / "history.db").exists()
+
+
+def test_fetch_without_deals_does_not_break_history(window):
+    w = _window(window)
+    w.OnResultReady(0, _result(deals=False))
+    assert w.history.series("10000008780")
+
+
+def test_trend_dialog_shows_rows_and_ranges(qapp):
+    seen = []
+
+    def provider(days):
+        seen.append(days)
+        return _rows_demo(), ""
+
+    dialog = trend_dialog.TrendDialog("测试商品", "1", provider, False)
+    assert "本机成交 2 天" in dialog.info.text()
+    assert "官方日线 2 天" in dialog.info.text()
+    assert "历史库" not in dialog.info.text()
+    dialog.combo.setCurrentIndex(1)
+    qapp.processEvents()
+    assert seen[-1] == 90
+    dialog.canvas.repaint()
+    dialog.canvas.set_dark(True)
+    dialog.close()
+    dialog.deleteLater()
+    flush_deferred_deletes(qapp)
+
+
+def test_trend_dialog_opens_from_window_and_clears(window, qapp, msgboxes, monkeypatch):
+    w = _window(window)
+    w.table.selectRow(0)
+    w.OnResultReady(0, _result())
+    w.OnShowTrend()
+    dialog = w.trend_dialog
+    assert dialog is not None and dialog.isVisible()
+    assert "测试商品" in dialog.windowTitle()
+
+    dialog.btn_clear_item.click()
+    assert msgboxes[-1]["kind"] == "question"
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    dialog.btn_clear_item.click()
+    assert w.history.series("10000008780") == []
+    assert "本机成交 0 天" in dialog.info.text()
+    assert "历史数据已清除" in w.progress_label.text()
+
+    dialog.close()
+    qapp.processEvents()
+    assert w.trend_dialog is None
+    flush_deferred_deletes(qapp)
+
+
+def test_clear_all_history_keeps_cache(window, qapp, msgboxes, monkeypatch):
+    w = _window(window)
+    w.OnResultReady(0, _result())
+    assert w.store.get_item("10000008780") is not None
+    w.table.selectRow(0)
+    w.OnShowTrend()
+    dialog = w.trend_dialog
+    dialog.btn_clear_all.click()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    dialog.btn_clear_all.click()
+    assert w.history.series("10000008780") == []
+    assert w.store.get_item("10000008780") is not None
+    dialog.close()
+    qapp.processEvents()
+    flush_deferred_deletes(qapp)
+
+
+def test_trend_follows_theme(window, qapp):
+    w = _window(window)
+    w.table.selectRow(0)
+    w.OnShowTrend()
+    dialog = w.trend_dialog
+    w.SwitchTheme(True)
+    assert dialog.dark is True and dialog.canvas.dark is True
+    dialog.close()
+    qapp.processEvents()
+    flush_deferred_deletes(qapp)
+
+
+def test_trend_column_opens_dialog_on_click(window, qapp):
+    """表格多一列「近期趋势」，每格写「点击」，点一下就开走势窗口。"""
+    w = _window(window)
+    assert w.table.horizontalHeaderItem(app_module.COL_TREND).text() == "近期趋势"
+    cell = w.table.item(0, app_module.COL_TREND)
+    assert cell.text() == "点击"
+    assert "走势" in cell.toolTip()
+
+    w.OnCellClick(0, app_module.COL_TREND)
+    assert w.trend_dialog is not None and w.trend_dialog.isVisible()
+    w.trend_dialog.close()
+    qapp.processEvents()
+    flush_deferred_deletes(qapp)
+
+
+def test_volume_color_is_blue_and_distinct_from_price():
+    """成交量用蓝柱，跟粉色均价线明确分开（深浅主题都要成立）。"""
+    for dark in (False, True):
+        blue = theme.trend_volume_color(dark)
+        pink = theme.trend_official_color(dark)
+        assert blue.blue() > blue.red()
+        assert blue.name() != pink.name()
+
+
+def test_trend_hover_snaps_to_a_date(qapp):
+    """鼠标在哪个日期区间，竖虚线就吸附到那一天的列中心；移出绘图区就消失。"""
+    canvas = trend_dialog.TrendCanvas(False)
+    canvas.set_rows(_rows_demo())
+    canvas.resize(700, 400)
+    plot_w = 700 - trend_dialog.PLOT_LEFT - trend_dialog.PLOT_RIGHT
+    step = plot_w / 3
+    x = lambda i: int(trend_dialog.PLOT_LEFT + step * (i + 0.5))
+    y = trend_dialog.PLOT_TOP + 20
+    assert canvas.index_at(x(0), y) == 0
+    assert canvas.index_at(x(1), y) == 1
+    assert canvas.index_at(x(2), y) == 2
+    assert canvas.index_at(trend_dialog.PLOT_LEFT - 5, y) is None
+    canvas.hover_index = 1
+    canvas.grab()  # 有悬停线时也画得出来
+    canvas.close()
+    canvas.deleteLater()
+    flush_deferred_deletes(qapp)

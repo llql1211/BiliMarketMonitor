@@ -37,8 +37,10 @@ BiliMarketMonitor/
 │   ├── watchlist.txt.bak       # 写回前留的备份，只留第一次那份（不入库）
 │   ├── cache.db                # 本地缓存（首次运行自动生成，不入库）
 │   ├── cache.db.bad-<时间戳>    # 缓存损坏时的备份（自动改名留档，不入库）
+│   ├── history.db              # 长期历史：本机最低价 / 官方日线 / 本机整理成交（独立，可单独删，不入库）
+│   ├── history.db.bad-<时间戳>  # 历史库损坏时的备份（不入库）
 │   └── thumbs/                 # 图片磁盘缓存：缩略图 + 大图（自动生成，可随手删，不入库）
-├── src/                # 应用代码，11 个模块（见下）
+├── src/                # 应用代码，14 个模块（见下）
 ├── tests/              # pytest 测试，界面走 offscreen（见「测试」）
 ├── tools/              # 开发/维护工具，不随程序分发（见 tools/README.md）
 ├── docs/               # 本文档，以及 README 用的截图
@@ -50,7 +52,8 @@ BiliMarketMonitor/
 ## 模块职责
 
 模块之间是**单向**依赖：`app` 认识下面所有模块，下面谁都不认识 `app`。
-`links` 借了 `parser.price_number`，是唯一的横向依赖（判「最后一段是不是价格」得跟界面同一个口径）。
+`links` 借了 `parser.price_number`、`history` 借了 `parser` 的价格/相对时间解析，
+是两条横向依赖（都得跟界面同一个口径）；其余模块谁都不认识谁。
 `settings` 是 `app` 与 `config`/`theme` 之间的那一层 UI：窗口只管摆、收、校验，
 写文件和"改完怎么生效"都留在 `app` 里（见下面「设置改完怎么生效」），所以它能单独测、单独出图。
 
@@ -64,6 +67,9 @@ BiliMarketMonitor/
 | [src/settings.py](../src/settings.py) | 设置窗口：把配置项摆成三页表单，收值与校验 | `SettingsDialog`、`FIELDS`、`changed_values(values, original)` |
 | [src/net.py](../src/net.py) | 出网的唯一接缝：按线程复用 `requests.Session`，别处不再直接 import requests 发请求 | `net.get(url, timeout)`、`net.post(url, **kwargs)`、`net.get_response(url, **kwargs)`、`session()` |
 | [src/store.py](../src/store.py) | SQLite 缓存：随清单增删、损坏自愈 | `Store`（`sync` / `upsert_item` / `get_all` / `cached_deals`）、`default_db_path()` |
+| [src/history.py](../src/history.py) | 历史走势纯逻辑：相对时间归日、成交一对一认领、逐日聚合、与官方复核 | `observations()`、`match_deals()`、`official_points()`、`verified()` |
+| [src/history_store.py](../src/history_store.py) | 独立历史库 `history.db`：不随清单同步，支持清除与损坏自愈 | `HistoryStore`（`record_fetch` / `series` / `clear_item` / `clear_all`）、`default_history_db_path()` |
+| [src/trend_dialog.py](../src/trend_dialog.py) | 走势窗口与自绘折线/柱状图：只读 provider 给的数据 | `TrendDialog`、`TrendCanvas` |
 | [src/theme.py](../src/theme.py) | 深浅两套 QSS、系统深浅色判断、Windows 标题栏配色、各处配色 | `apply_theme(app, dark)`、`qss_for(dark)`、`system_uses_dark()`、`apply_dark_title_bar(window, dark)` |
 | [src/thumbs.py](../src/thumbs.py) | 图片磁盘缓存（缩略图 + 大图）：按图片地址存取、原子写、按数量上限清理 | `load(url)`、`save(url, data)`、`cache_dir()`、`path_for(url)` |
 | [src/notifier.py](../src/notifier.py) | 企业微信群机器人推送：只管把一条 markdown 发出去 | `Notifier`（`send` / `sent` / `failed`）、`_post_wecom(...)` |
@@ -154,6 +160,11 @@ data/watchlist.txt
 - **大图跟缩略图共用盘上这个目录**：`OpenPreview()` 先看内存 `preview_images`，再看
   `data/thumbs/`（key 带 `PREVIEW_SUFFIX`，不会盖掉 96 的缩略图），都没有才让
   `preview_fetcher` 去下，回来的字节顺手落盘。所以看过的图关掉程序再开还在。
+- **历史走势走另一个库**：`OnResultReady` 拿到成功结果后，顺手把同一份响应里的
+  `chart_points` / `recent_deals_full` 交给 `HistoryStore.record_fetch()`，不额外发请求。
+  它写的是 `data/history.db`——清单同步和缓存自愈都碰不到，所以把商品移出清单、
+  删掉 `cache.db` 都不会让攒了几个月的历史消失。右键「查看价格走势」只读这个库；
+  清除按钮走确认框，删完当场重画。历史写失败只记 notes，不改价格、到价和通知。
 
 ### 设置改完怎么生效
 
@@ -460,6 +471,20 @@ GET https://mall.bilibili.com/mall-c-search/items/info?itemsId=<item_id>&shopId=
 - 比较放在 `app` 而不是 `store`：`store` 只按 `COALESCE` 存递进来的值，不 import `parser`，
   维持「模块单向依赖、只有 `links` 借 `parser`」这条线（见「模块职责」）。
 
+**本机成交怎么归日与复核**（`history.observations` / `match_deals` / `verified`）
+
+接口只给「2天前」这种相对时间和脱敏用户名，没有成交 ID；所以历史模块把每条成交
+转成**绝对时间区间**，跟库里还没离场的记录一对一认领（同价、同指纹、区间重叠），
+区间的交集随每次抓取收窄。日期取区间中点所在的北京日，`exact` 只在区间不跨午夜时为真；
+跨午夜的多半只能推断，不能当精确日期用。离开 50 条窗口的记录并入逐日聚合后删除，
+所以表大小不随运行天数增长（每件最多 120 条，90 天自动清理）。
+
+**官方优先展示**：同一天只要 `chartPoints` 给了数据，图上就用官方均价（粉线）和
+成交量（蓝柱），本机那天的推算不再并排画；官方还没公布的那天才用灰色本机数据顶上。
+`history.verified()` 仍然计算（笔数、按分四舍五入的均价、`complete` 三项都满足才算一致），
+供状态统计与复核，但不再决定颜色——颜色只表示数据来源。
+用户名和头像只留单向指纹，不进历史库。
+
 **通知什么时候发**（`app.NotifyTags` / `FlushNotifications`）
 
 判定在 `OnResultReady` 里做（结果一到手就判，跟写缓存同一处），发送在 `OnPollFinished`
@@ -680,6 +705,8 @@ pixi run test           # 等价于 pixi run python -m pytest
 | --- | --- |
 | [tests/test_app.py](../tests/test_app.py) | 主窗口渲染与按钮流程、分类表头/行号映射/右键移动、`PollerThread`、缩略图（内存/磁盘两层缓存、同一张图合并成一次下载、失败后重试、重排后不贴错行）、大图缓存（命中盘不发请求、坏文件退回网络、下回来落盘、不跟缩略图串）、总结窗口、通知触发与合并、设置窗口的保存与即时生效 |
 | [tests/test_client.py](../tests/test_client.py) | 请求形态与各类失败的统一出口 |
+| [tests/test_history.py](../tests/test_history.py) | 归日/跨年、成交一对一认领、区间收窄、逐日均价与官方复核判据 |
+| [tests/test_history_store.py](../tests/test_history_store.py) | 历史库写入、只降不升、重启续接、离场收尾、清除、损坏降级、不补零 |
 | [tests/test_config.py](../tests/test_config.py) | 配置优先级、逐项校验、单值校验与写回（只改传进来的项、保留注释） |
 | [tests/test_links.py](../tests/test_links.py) | 清单解析、去重、规范化回写 |
 | [tests/test_net.py](../tests/test_net.py) | 同线程复用一份 Session、不同线程各一份、超时透传，以及「不联网」那条规矩确实盖住了这条接缝 |
@@ -688,6 +715,7 @@ pixi run test           # 等价于 pixi run python -m pytest
 | [tests/test_settings.py](../tests/test_settings.py) | 设置窗口：字段表覆盖了每一项配置、三页签、控件种类与位置、收值与拦错、勾主题不预览 |
 | [tests/test_store.py](../tests/test_store.py) | 缓存随清单增删、设置项、损坏自愈 |
 | [tests/test_theme.py](../tests/test_theme.py) | 样式表、占位文字配色、系统深浅色判断 |
+| [tests/test_trend.py](../tests/test_trend.py) | 抓取落历史库、走势窗口范围切换、清除单件/全部、跟随主题 |
 | [tests/test_thumbs.py](../tests/test_thumbs.py) | 缓存存取与原子写、坏目录/坏文件一律当没有、按数量上限清理时不动别的手写文件 |
 
 ## 改了界面就出图
@@ -727,6 +755,9 @@ pixi run shot           # 出图在 tmp/out/，每个场景深色/浅色各一�
 | 缩略图/大图的尺寸、并发数、磁盘缓存上限 | `app.IMAGE_SIZE` / `PREVIEW_SIZE` / `IMAGE_WORKERS`（改尺寸会让盘上对应缓存自动作废）、`thumbs.MAX_FILES` |
 | 大图看过的图怎么缓存 | `app.OpenPreview()` / `PreviewPixmap()`、`preview_fetcher` 的 `cache=thumbs.save`，key 是 `image_url + PREVIEW_SUFFIX` |
 | 成交判「新增」的算法 | `app.new_deals()` / `_aged_from()` |
+| 走势图里的成交去重、归日、灰转粉判据 | `history.observations()` / `match_deals()` / `estimate_day()` / `verified()`；落库在 `history_store.record_fetch()`；出图在 `trend_dialog.TrendCanvas` |
+| 表格里打开走势的入口 | `COL_TREND` / `HEADERS`（`app.py`），单元格在 `FillRow()`，单击在 `OnCellClick()`；右键同一功能在 `OnTableContextMenu()` |
+| 历史数据存哪儿、怎么清 | `history_store.HistoryStore`（`history.db`），清除入口在 `app.ClearTrendHistory()`；缓存同步不碰它 |
 | 「查看上次总结」按钮、快照留多久 | `app.ShowSummary()` / `app.OnShowLastSummary()` / `app._OpenSummaryDialog()`；顶部按钮在 `InitUI()` 的 `info_bar` 里 |
 | 总结里的商品名能不能点、点了跳哪儿 | 链接在 `app._name_html()`（scheme 是 `SUMMARY_ITEM_SCHEME`），信号在 `SummaryDialog.name_clicked`，跳转在 `MainWindow.OnSummaryItemClicked()`；最小化时先 `RestoreMainWindow()` |
 | 拖拽排序的落点、自动滚动速度与触发边距 | `app.ReorderableTable`（`dragMoveEvent` / `_update_drag_scroll` / `_on_drag_scroll`）；速度与边距是顶部 `DRAG_SCROLL_*` 常量 |

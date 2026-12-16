@@ -142,6 +142,20 @@ def price_number(text) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def price_fen(text) -> int | None:
+    """价格文本 → 分（整数）。用于按天累加成交金额，避免浮点误差。
+
+    「¥7.70」→ 770，「¥1,299」→ 129900；认不出来返回 None。
+    接口给的是字符串，直接 float 相加会得到 7.699999… 这种东西，
+    复核「本机均价 == 官方均价」时差一分就对不上了。
+    """
+    value = price_number(text)
+    if value is None:
+        return None
+    fen = int(round(value * 100))
+    return fen if fen >= 0 else None
+
+
 def parse_error(err: Exception) -> dict:
     """构造"查询失败"时的统一结果结构（单个商品失败不影响其他商品）。"""
     return _normalize_result({"ok": False, "error": str(err)})
@@ -168,6 +182,11 @@ def parse_cluster(resp: dict) -> dict:
         "reference_price": None,
         "avg_price": None,
         "deals": [],
+        # 下面两项供历史走势使用，跟上面只显示 3 条的 deals 分开：
+        # chart_points 是官方每日均价/成交量；recent_deals_full 是接口给出的
+        # 完整近期成交（实测最多 50 条），本机据此整理逐日成交（见 history.py）
+        "chart_points": [],
+        "recent_deals_full": [],
         "image_url": None,
         "sold_out": False,
         "stock_count": None,
@@ -213,6 +232,21 @@ def parse_cluster(resp: dict) -> dict:
     recent = _dig(data, "clusterRecentBuyFloorVO")
     if isinstance(recent, dict):
         result["avg_price"] = _fmt_price(recent.get("avgPrice"))
+        chart = recent.get("chartData")
+        if isinstance(chart, dict):
+            points = chart.get("chartPoints")
+            if isinstance(points, list):
+                for point in points:
+                    if not isinstance(point, dict):
+                        continue
+                    label = _clean_text(point.get("dateLabel"))
+                    avg = _fmt_price(point.get("avgPrice"))
+                    # 接口的 volume 是字符串（"2"），实测不是数字；两种都收
+                    volume = _volume_count(point.get("volume"))
+                    if label and avg is not None and volume is not None:
+                        result["chart_points"].append(
+                            {"date_label": label, "avg_price": avg, "volume": volume}
+                        )
         raw_deals = recent.get("recentDeals")
         if not isinstance(raw_deals, list):
             raw_deals = []  # 类型不对时当没有成交
@@ -223,15 +257,24 @@ def parse_cluster(resp: dict) -> dict:
             if price is None:
                 continue  # 没有价格的成交记录没有展示价值，丢掉而不是渲染成 None
             time_text = _clean_text(deal.get("dealTime")) or ""
-            result["deals"].append(
+            result["recent_deals_full"].append(
                 {
                     "price": price,
                     "time": time_text,
-                    "age_seconds": parse_relative_time(time_text),
+                    "user_name": _clean_text(deal.get("userName")) or "",
+                    "user_avatar": _clean_text(deal.get("userAvatar")) or "",
                 }
             )
-            if len(result["deals"]) >= RECENT_DEALS_COUNT:
-                break
+            # 表格只显示最近 3 条，但历史库要把接口给的 50 条都收下：
+            # 所以截断只卡展示用的 deals，不能把完整列表也一起 break 掉。
+            if len(result["deals"]) < RECENT_DEALS_COUNT:
+                result["deals"].append(
+                    {
+                        "price": price,
+                        "time": time_text,
+                        "age_seconds": parse_relative_time(time_text),
+                    }
+                )
 
     # 缩略图：形如 //i0.hdslb.com/bfs/...，需补全 https: 前缀
     img = _dig(data, "clusterHeaderFloorVO", "clusterImgList")
@@ -464,6 +507,24 @@ def _positive_int(value) -> int | None:
     return value
 
 
+def _volume_count(value) -> int | None:
+    """成交量归一成非负整数或 None。
+
+    实测 chartPoints[].volume 是字符串（"2"），不同机器/版本也可能给数字；
+    两种都认，"2.0" 这种带小数点的字符串也不认（笔数不该有小数）。
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value >= 0 and value.is_integer() else None
+    if isinstance(value, str):
+        text = value.strip()
+        return int(text) if text.isdigit() else None
+    return None
+
+
 def _normalize_result(result: dict) -> dict:
     """出口兜底：固定各级的键与类型，界面层可以放心直接用，不必再判空。"""
     ok = bool(result.get("ok"))
@@ -493,9 +554,50 @@ def _normalize_result(result: dict) -> dict:
         "reference_price": _clean_text(result.get("reference_price")),
         "avg_price": _clean_text(result.get("avg_price")),
         "deals": deals,
+        "chart_points": _normalize_chart_points(result.get("chart_points")),
+        "recent_deals_full": _normalize_full_deals(result.get("recent_deals_full")),
         "image_url": _clean_text(result.get("image_url")),
         "sold_out": bool(result.get("sold_out")),
         "stock_count": _positive_int(result.get("stock_count")),
         "item_id": _clean_id(result.get("item_id")),
         "self_hint": bool(result.get("self_hint")),
     }
+
+
+def _normalize_chart_points(points) -> list:
+    """官方日线出口兜底：只留字段齐全、类型正确的点；容量给 400 天。"""
+    out = []
+    for point in points or []:
+        if not isinstance(point, dict):
+            continue
+        label = _clean_text(point.get("date_label"))
+        avg = _clean_text(point.get("avg_price"))
+        volume = _volume_count(point.get("volume"))
+        if not label or avg is None or volume is None:
+            continue
+        out.append({"date_label": label, "avg_price": avg, "volume": volume})
+        if len(out) >= 400:
+            break
+    return out
+
+
+def _normalize_full_deals(deals) -> list:
+    """完整成交列表出口兜底：一手 50 条，多出来的直接丢。"""
+    out = []
+    for deal in deals or []:
+        if not isinstance(deal, dict):
+            continue
+        price = _clean_text(deal.get("price"))
+        if price is None:
+            continue
+        out.append(
+            {
+                "price": price,
+                "time": _clean_text(deal.get("time")) or "",
+                "user_name": _clean_text(deal.get("user_name")) or "",
+                "user_avatar": _clean_text(deal.get("user_avatar")) or "",
+            }
+        )
+        if len(out) >= 100:
+            break
+    return out

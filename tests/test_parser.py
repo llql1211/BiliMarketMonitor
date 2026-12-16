@@ -39,6 +39,8 @@ def test_parse_error_structure():
         "reference_price": None,
         "avg_price": None,
         "deals": [],
+        "chart_points": [],
+        "recent_deals_full": [],
         "image_url": None,
         "sold_out": False,
         "stock_count": None,
@@ -75,6 +77,39 @@ def test_parse_cluster_truncates_deals_to_limit():
     result = parser.parse_cluster(resp)
     assert len(result["deals"]) == parser.RECENT_DEALS_COUNT
     assert [d["price"] for d in result["deals"]] == ["¥0", "¥1", "¥2"]
+
+
+def test_history_keeps_every_recent_deal_not_just_displayed_three():
+    """表格只显示 3 条，但历史库要吃下接口给的整份近期成交（实测 50 条）。"""
+    resp = _base_response()
+    resp["data"]["clusterRecentBuyFloorVO"]["recentDeals"] = [
+        {"dealPrice": i, "dealTime": f"{i}天前", "userName": f"u{i}"}
+        for i in range(50)
+    ]
+    result = parser.parse_cluster(resp)
+    assert len(result["deals"]) == parser.RECENT_DEALS_COUNT
+    assert len(result["recent_deals_full"]) == 50
+    assert result["recent_deals_full"][-1]["price"] == "¥49"
+
+
+def test_parse_official_chart_accepts_string_volumes():
+    """官方 chartPoints[].volume 实测是字符串 "2"，不能被当成坏点丢掉。"""
+    resp = _base_response()
+    resp["data"]["clusterRecentBuyFloorVO"]["chartData"] = {
+        "chartPoints": [
+            {"dateLabel": "11-20", "avgPrice": "¥7", "volume": "2"},
+            {"dateLabel": "11-22", "avgPrice": "¥7.37", "volume": "3"},
+            {"dateLabel": "11-24", "avgPrice": "¥8.67", "volume": 3},
+            {"dateLabel": "11-25", "avgPrice": "¥8", "volume": "bad"},
+            {"dateLabel": "11-26", "avgPrice": "¥8", "volume": "2.5"},
+        ]
+    }
+    result = parser.parse_cluster(resp)
+    assert result["chart_points"] == [
+        {"date_label": "11-20", "avg_price": "¥7", "volume": 2},
+        {"date_label": "11-22", "avg_price": "¥7.37", "volume": 3},
+        {"date_label": "11-24", "avg_price": "¥8.67", "volume": 3},
+    ]
 
 
 def test_parse_cluster_filters_non_dict_deals():
@@ -356,7 +391,8 @@ def test_result_structure_is_always_the_same(resp):
     result = parser.parse_cluster(resp)
     assert set(result) == {
         "ok", "error", "name", "price", "reference_price", "avg_price",
-        "deals", "image_url", "sold_out", "stock_count", "item_id", "self_hint",
+        "deals", "chart_points", "recent_deals_full", "image_url",
+        "sold_out", "stock_count", "item_id", "self_hint",
     }
     assert isinstance(result["ok"], bool)
     assert isinstance(result["sold_out"], bool)

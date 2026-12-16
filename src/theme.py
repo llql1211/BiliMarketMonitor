@@ -472,6 +472,33 @@ def success_color(dark: bool) -> QColor:
     return price_delta_color(-1, dark)
 
 
+def trend_low_color(dark: bool) -> QColor:
+    """走势图里本机每天看到的最低在售价：绿，跟「跌价/史低」同一个方向。"""
+    return price_delta_color(-1, dark)
+
+
+def trend_official_color(dark: bool) -> QColor:
+    """走势图里已与官方逐日数据对上的均价与成交量：粉。"""
+    return QColor("#ff6faa" if dark else "#e83e8c")
+
+
+def trend_local_color(dark: bool) -> QColor:
+    """走势图里本机整理、尚未复核的均价与成交量：灰。"""
+    return muted_color(dark)
+
+
+def trend_volume_color(dark: bool) -> QColor:
+    """走势图里官方已公布的成交量柱：蓝，跟粉色的官方均价线分开。"""
+    return QColor("#5aa9ff" if dark else "#2474d1")
+
+
+def trend_grid_color(dark: bool) -> QColor:
+    """走势图的网格与坐标轴：弱化色再压一档。"""
+    color = muted_color(dark)
+    color.setAlpha(90)
+    return color
+
+
 def style_placeholder(widget, dark: bool):
     """给输入框的占位文字（灰字）上色。
 

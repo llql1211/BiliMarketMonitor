@@ -68,6 +68,7 @@ def use_sandbox(source, sandbox, keep):
     是同一个出发点的另一个版本，两边别只改一处。
     """
     import config
+    import history_store
     import links
     import store
 
@@ -81,6 +82,7 @@ def use_sandbox(source, sandbox, keep):
     config.data_dir = lambda: str(sandbox)
     links._data_dir = lambda: str(sandbox)
     store.default_db_path = lambda: str(sandbox / "cache.db")
+    history_store.default_history_db_path = lambda: str(sandbox / "history.db")
 
 
 def seed_expected_prices():
@@ -506,6 +508,54 @@ def _expected_dialog(dark):
         raise SystemExit("沙盒清单是空的，这个场景得有商品才弹得出输入框")
     _KEEP.append(window)  # 输入框是它的子窗口，它一被回收图也就没了
     return window.ExpectedPriceDialog(0)
+
+
+@scene("trend")
+def _trend_dialog(dark):
+    """历史走势窗口：绿色本机最低价、粉色已复核均价、灰色待复核数据。"""
+    import history
+    import trend_dialog
+
+    today = history.beijing_day(int(time.time()))
+    rows = []
+    for offset, low, avg, volume, count, sum_fen, complete in (
+        (28, 760, 762, 3, 3, 2286, 1),
+        (26, 755, 758, 2, 2, 1516, 1),
+        (24, 740, None, None, 1, 740, 1),
+        (21, 735, 738, 4, 4, 2952, 1),
+        (18, 730, 731, 2, 3, 2193, 0),
+        (14, 722, 720, 3, 3, 2160, 1),
+        (10, 718, None, None, 2, 1436, 1),
+        (6, 710, 712, 5, 5, 3560, 1),
+        (2, 705, None, None, 1, 705, 1),
+    ):
+        row = {
+            "day": today - offset,
+            "label": history.day_text(today - offset),
+            "low_fen": low,
+            "avg_fen": avg,
+            "volume": volume,
+            "count": count,
+            "sum_fen": sum_fen,
+            "complete": complete,
+            "verified": False,
+        }
+        row["verified"] = history.verified(
+            row,
+            {"volume": volume, "avg_fen": avg}
+            if avg is not None and volume is not None else None,
+        )
+        rows.append(row)
+
+    def provider(_days):
+        return rows, ""
+
+    dialog = trend_dialog.TrendDialog(
+        "【Q版亚克力摆件】明日方舟 雪域破晓", "10000011569",
+        provider, dark,
+    )
+    _KEEP.append(dialog)
+    return dialog
 
 
 def _sample_preview_pixmap(size):
