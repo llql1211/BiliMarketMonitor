@@ -386,7 +386,7 @@ def _sample_deals():
 
 
 def _sample_targets():
-    """低于预期价那两块：现价该是到价色，预期价带「￥」。"""
+    """低于预期价那两块：现价该是到价色，预期价带「¥」。"""
     return [
         {"name": "木质拼图相框", "cluster_id": "10000000003",
          "price": "¥18", "expected_price": "20"},

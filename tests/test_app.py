@@ -526,16 +526,16 @@ def test_expected_reached(expected, price, sold_out, reached):
 @pytest.mark.parametrize(
     "value, shown, in_box",
     [
-        ("50", "￥50", "50"),                    # 常规：清单里存的就是数字
-        ("¥50", "￥50", "50"),                   # 手写的旧符号：脱掉再补，不叠成「￥￥50」
-        (" ￥ 1,299.50 ", "￥1,299.50", "1,299.50"),
-        ("50 左右", "￥50 左右", "50 左右"),      # 数字之外的字照旧留着
+        ("50", "¥50", "50"),                     # 常规：清单里存的就是数字
+        ("¥50", "¥50", "50"),                    # 手写的旧符号：脱掉再补，不叠成「¥¥50」
+        (" ￥ 1,299.50 ", "¥1,299.50", "1,299.50"),
+        ("50 左右", "¥50 左右", "50 左右"),      # 数字之外的字照旧留着
         ("", "", ""),
         (None, "", ""),
     ],
 )
 def test_expected_text_helpers(value, shown, in_box):
-    """展示文本补「￥」，输入框回填的只有数字——两处都从存着的值算出来。"""
+    """展示文本补半角「¥」，输入框回填的只有数字——两处都从存着的值算出来。"""
     assert app_module.expected_display(value) == shown
     assert app_module.expected_number(value) == in_box
 
@@ -552,13 +552,13 @@ def test_expected_cell_states(window):
     w.OnResultReady(1, result_ok(price="¥66"))  # 66 > 60 → 没到
 
     reached = _expected_cell(w, 0)
-    assert reached.text() == "￥50"
+    assert reached.text() == "¥50"
     assert reached.font().bold()
     assert reached.foreground().color().name() == theme.expected_reached_color(w.dark).name()
     assert "已低于预期价" in reached.toolTip()
 
     waiting = _expected_cell(w, 1)
-    assert waiting.text() == "￥60"
+    assert waiting.text() == "¥60"
     assert not waiting.font().bold()  # 只有到价才加粗
     assert waiting.foreground().color().name() == theme.muted_color(w.dark).name()
 
@@ -614,7 +614,7 @@ def test_expected_cell_survives_price_clearing(window):
 
     w.ClearPrices()
 
-    assert _expected_cell(w).text() == "￥50"  # 还在
+    assert _expected_cell(w).text() == "¥50"  # 还在
     assert not _expected_cell(w).font().bold()  # 现价没了，按没到价摆着
     assert w.table.item(0, app_module.COL_PRICE).text() == app_module.CLEARED_TEXT
 
@@ -661,7 +661,7 @@ def test_set_expected_price_writes_watchlist(window, monkeypatch):
     w.EditExpectedPrice(0)
 
     assert w.rows[0]["entry"].expected_price == "50"
-    assert "预期价 ￥50" in w.progress_label.text()
+    assert "预期价 ¥50" in w.progress_label.text()
     reloaded = links.load_links(w.watchlist_path)
     assert [(e.cluster_id, e.expected_price) for e in reloaded] == [("10000008780", "50")]
     # 落盘了就该按新价重画：现价 44 低于 50，这一格得绿起来
@@ -670,14 +670,14 @@ def test_set_expected_price_writes_watchlist(window, monkeypatch):
 
 
 def test_expected_price_dialog_prefills_the_number_only(window):
-    """双击打开的输入框里只有数字：不用先删掉一个「￥」再打字（表格里再补符号）。"""
+    """双击打开的输入框里只有数字：不用先删掉一个「¥」再打字（表格里再补符号）。"""
     w = window("10000008780 | 甲 | ¥50\n")
     w.LoadWatchlist(w.watchlist_path)
 
     dialog = w.ExpectedPriceDialog(0)
 
     assert dialog.textValue() == "50"
-    assert _expected_cell(w).text() == "￥50"
+    assert _expected_cell(w).text() == "¥50"
 
 
 def test_expected_price_with_symbol_is_stored_as_a_number(window, monkeypatch):
@@ -689,7 +689,7 @@ def test_expected_price_with_symbol_is_stored_as_a_number(window, monkeypatch):
     w.EditExpectedPrice(0)
 
     assert w.rows[0]["entry"].expected_price == "50"
-    assert _expected_cell(w).text() == "￥50"
+    assert _expected_cell(w).text() == "¥50"
     assert [e.expected_price for e in links.load_links(w.watchlist_path)] == ["50"]
 
 
@@ -748,7 +748,7 @@ def test_expected_price_rolls_back_when_watchlist_write_fails(window, monkeypatc
     w.EditExpectedPrice(0)
 
     assert w.rows[0]["entry"].expected_price == "50"  # 退回原值
-    assert _expected_cell(w).text() == "￥50"
+    assert _expected_cell(w).text() == "¥50"
 
 
 def test_refresh_keeps_expected_price(window):
@@ -951,7 +951,7 @@ def test_favorite_survives_fetch_result(window):
     assert w.rows[0]["entry"].favorite is True
 
 
-# ---------------- 近30天均价 ----------------
+# ---------------- 30日均价 ----------------
 
 
 @pytest.mark.parametrize(
@@ -988,7 +988,7 @@ def test_avg_cell_highlights_when_cheaper_than_average(window):
     assert cheaper.text() == "¥205"
     assert cheaper.font().bold()
     assert cheaper.foreground().color().name() == theme.below_average_color(w.dark).name()
-    assert "低于近30天均价" in cheaper.toolTip()
+    assert "低于30日均价" in cheaper.toolTip()
 
     normal = _avg_cell(w, 1)
     assert normal.text() == "¥205"
@@ -2080,7 +2080,7 @@ def test_summary_reports_prices_below_the_expected_price(window, monkeypatch, wa
     assert w.summary_dialog.headline.text() == "本次 2 项：降价 1 · 低于预期价格 1"
     detail = w.summary_dialog.detail.toPlainText()
     assert app_module.TARGET_HEADING in detail
-    assert "¥44" in detail and "￥45" in detail  # 现价和预期价都在，好知道差多少
+    assert "¥44" in detail and "¥45" in detail  # 现价和预期价都在，好知道差多少
 
 
 def test_summary_still_pops_when_nothing_changed(window, monkeypatch, wait_until):
@@ -6662,7 +6662,7 @@ def test_targets_html_colors_the_price_by_theme():
     # 到价色跟跌色是同一个色（见 theme.expected_reached_color），这里不另立一份断言
     assert theme.PRICE_DOWN_COLOR_LIGHT in light
     assert theme.PRICE_DOWN_COLOR_DARK in dark
-    assert "￥20" in light  # 预期价照旧带「￥」，跟表格里的展示一致
+    assert "¥20" in light  # 预期价带「¥」，跟表格里的展示一致
 
 
 def test_changes_html_escapes_the_name():

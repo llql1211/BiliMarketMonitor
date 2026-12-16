@@ -440,7 +440,7 @@ GET https://mall.bilibili.com/mall-c-search/items/info?itemsId=<item_id>&shopId=
 
 **预期价到没到**（`app.expected_reached`）
 
-- 判「设没设价」看**显示出来的那格**：只写了个 `￥` 不算设了价。
+- 判「设没设价」看**显示出来的那格**：只写了个 `¥` 不算设了价。
 - 售罄的不参与比较（那一格的「现价」其实是原价）。
 - 比的是存着的值，不是展示文本。
 - 到价用**加粗 + 颜色**（`theme.expected_reached_color`），不只靠颜色——
@@ -450,7 +450,7 @@ GET https://mall.bilibili.com/mall-c-search/items/info?itemsId=<item_id>&shopId=
 
 - 判「没得比」的口径与到价一致：售罄不比（那格的「现价」是原价），有一边认不出数字不比；
   **严格低于**才算，持平不算——持平就是均价那个水平，"比最近一个月划算"不成立。
-- 命中给「近30天均价」那格**绿色 + 加粗**（`theme.below_average_color`，与跌色同一个色），
+- 命中给「30日均价」那格**绿色 + 加粗**（`theme.below_average_color`，与跌色同一个色），
   跟到价同一个路子。这两格的判据里都有「现价」，所以每次重画都要重判：抓完一轮、
   换主题、退回缓存值，都可能翻转。
 

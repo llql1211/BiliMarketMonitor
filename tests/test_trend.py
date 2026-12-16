@@ -175,12 +175,12 @@ def test_trend_follows_theme(window, qapp):
 
 
 def test_trend_column_opens_dialog_on_click(window, qapp):
-    """表格多一列「近期趋势」，每格写「点击」，点一下就开走势窗口。"""
+    """表格多一列「价格走势」，每格写「查看」，点一下就开走势窗口。"""
     w = _window(window)
-    assert w.table.horizontalHeaderItem(app_module.COL_TREND).text() == "近期趋势"
-    assert app_module.HEADERS.index("近期趋势") < app_module.HEADERS.index("链接")
+    assert w.table.horizontalHeaderItem(app_module.COL_TREND).text() == "价格走势"
+    assert app_module.HEADERS.index("价格走势") < app_module.HEADERS.index("链接")
     cell = w.table.item(0, app_module.COL_TREND)
-    assert cell.text() == "点击"
+    assert cell.text() == "查看"
     assert "走势" in cell.toolTip()
 
     w.OnCellClick(0, app_module.COL_TREND)

@@ -129,7 +129,7 @@ COL_IMG, COL_NAME, COL_PRICE, COL_LOW, COL_EXPECT, COL_REF, COL_AVG = (
     1, 2, 3, 4, 5, 6, 7
 )
 COL_DEAL_BASE = 8  # 成交① 占 8/9/10 三列
-COL_TREND = 11  # 单击「点击」打开该商品的历史价格/成交走势窗口
+COL_TREND = 11  # 单击「查看」打开该商品的历史价格/成交走势窗口
 COL_LINK = 12
 
 # 没有单独的「ID」列：11 位 clusterID 横着要占一百来像素，纵着折两行也要六七十，
@@ -137,7 +137,7 @@ COL_LINK = 12
 # 那格会连 ID 一起报（见 FillRow），也可以直接看 data/watchlist.txt 里的
 #「clusterId | 名称」。
 HEADERS = ["收藏", "图片", "商品名", "现价", "史低价", "预期价", "原价",
-           "近30天均价", "成交1", "成交2", "成交3", "近期趋势", "链接"]
+           "30日均价", "成交1", "成交2", "成交3", "价格走势", "链接"]
 
 PENDING_TEXT = "…"      # 等待抓取
 NO_DATA_TEXT = "—"      # 无数据
@@ -147,18 +147,18 @@ SOLD_OUT_TEXT = "已售罄"  # 现价格的前缀：售罄时那一格装的不�
 
 # 「预期价格」列（用户自己设的参照价，存在 watchlist.txt 里）
 EXPECTED_DIALOG_TITLE = "设置预期价格"
-EXPECTED_DIALOG_LABEL = "只填数字就行，显示时前面会自动加上「￥」；\n" \
+EXPECTED_DIALOG_LABEL = "只填数字就行，显示时前面会自动加上「¥」；\n" \
                         "现价低于它时这一格会变色，留空表示不设。"
 EXPECTED_HEADER_TIP = (
     "自己设的目标价：现价低于它时这一格会变绿加粗\n"
     "双击任意一行的这一格即可设置或修改，留空表示不设\n"
-    "输入框里只填数字，表格里显示时会自动加上「￥」\n"
+    "输入框里只填数字，表格里显示时会自动加上「¥」\n"
     "存在 watchlist.txt 里，跟着清单一起备份"
 )
 SET_EXPECTED_TIP = "双击设置预期价格"
 EDIT_EXPECTED_TIP = "双击修改预期价格"
 
-# 「近30天均价」列
+# 「30日均价」列
 AVG_HEADER_TIP = (
     "接口给的近 30 天成交均价\n"
     "现价比它低时，这一格会变绿加粗——说明这会儿买比最近一个月都划算"
@@ -237,9 +237,10 @@ NAME_HEADER_TIP = (
 EXPECTED_BAD_INPUT = "预期价格得是大于 0 的数字，比如 50。"
 EXPECTED_BAD_TITLE = "预期价格认不出来"
 
-# 展示时统一补的货币符号；清单里存的是数字本身（见 expected_number）
-EXPECTED_PREFIX = "￥"
-# 手写进清单的货币符号：展示前先脱掉，免得叠成「￥￥50」
+# 展示时统一补的货币符号；清单里存的是数字本身（见 expected_number）。
+# 用半角 ¥ 而不是全角 ￥：全角那个自带一个字宽的留白，渲染出来像「¥ 8」多塞了个空格
+EXPECTED_PREFIX = "¥"
+# 手写进清单的货币符号：展示前先脱掉，免得叠成「¥¥50」
 _CURRENCY_CHARS = "¥￥$€"
 
 DELTA_ROLE = Qt.UserRole + 1        # 「现价」格末尾那截涨跌（形如「↓6」）
@@ -473,18 +474,18 @@ def expected_number(expected_price) -> str:
     """预期价里"算数"的那截：脱掉首尾空白和手写的货币符号。
 
     输入框回填用：用户双击时看到的就是存进清单的那个数字，框里只有一个数，
-    不用先删掉一个「￥」再打字。
+    不用先删掉一个「¥」再打字。
     """
     text = str(expected_price).strip() if expected_price else ""
     return text.lstrip(_CURRENCY_CHARS).strip() if text else ""
 
 
 def expected_display(expected_price) -> str:
-    """「预期价格」格的展示文本：数字前统一加上「￥」；没设给空串。
+    """「预期价格」格的展示文本：数字前统一加上「¥」；没设给空串。
 
     清单里存的是数字，符号只在展示时补——存符号的话，输入框里就得先删掉它，
     还得靠"符号是不是重复了"来判断有没有存错。老清单和手写行里的「¥50」也照常
-    认：先把已有的符号脱掉再加，不会叠成「￥￥50」。
+    认：先把已有的符号脱掉再加，不会叠成「¥¥50」。
     """
     number = expected_number(expected_price)
     return f"{EXPECTED_PREFIX}{number}" if number else ""
@@ -938,7 +939,7 @@ def targets_html(items, dark) -> str:
     """低于预期价那几件商品的明细表：商品 / 现价 / 预期价。
 
     现价上到价色（跟表格里「预期价格」格变色用的是同一个色），一眼看出是哪几件
-    跌到了用户设的价下面；预期价照旧带「￥」，跟表格里的展示一致。
+    跌到了用户设的价下面；预期价照旧带「¥」，跟表格里的展示一致。
     """
     muted = theme.muted_color(dark).name()
     color = theme.expected_reached_color(dark).name()
@@ -2478,12 +2479,13 @@ class MainWindow(QMainWindow):
         header.resizeSection(COL_LOW, 80)
         header.resizeSection(COL_EXPECT, 80)
         header.resizeSection(COL_REF, 80)
-        header.resizeSection(COL_AVG, 90)
+        header.resizeSection(COL_AVG, 80)
         # 成交三列只放个位数到五位数的成交量，100 就够；腾出来的 30 给「现价」列，
         # 免得去挤商品名——那列是 Stretch，加宽「现价」只会从它身上抠。
         for col in (COL_DEAL_BASE, COL_DEAL_BASE + 1, COL_DEAL_BASE + 2):
             header.resizeSection(col, 110)
         header.resizeSection(COL_LINK, 60)
+        # 「价格走势」四个字量出来 68px，60 会把最后一个字截掉，70 刚好放下
         header.resizeSection(COL_TREND, 70)
         # 商品名占剩余全部横向空间
         header.setSectionResizeMode(COL_NAME, QHeaderView.Stretch)
@@ -2491,7 +2493,7 @@ class MainWindow(QMainWindow):
         # 父链上溯，于是每个没设自己 tooltip 的单元格都会弹它。
         self.table.horizontalHeaderItem(COL_LINK).setToolTip(self.LinkHeaderTip())
         self.table.horizontalHeaderItem(COL_TREND).setToolTip(
-            "点每行那格「点击」，查看本机每天的最低价与成交均价/成交量走势"
+            "点每行那格「查看」，查看本机每天的最低价与成交均价/成交量走势"
         )
         self.table.horizontalHeaderItem(COL_FAVORITE).setToolTip(FAVORITE_HEADER_TIP)
         self.table.horizontalHeaderItem(COL_LOW).setToolTip(LOWEST_HEADER_TIP)
@@ -3366,7 +3368,7 @@ class MainWindow(QMainWindow):
         )
 
     def AvgCell(self, avg, price, sold_out):
-        """「近30天均价」格：现价比它低时绿色加粗，其余照常显示。
+        """「30日均价」格：现价比它低时绿色加粗，其余照常显示。
 
         低于均价意味着这会儿买比最近一个月都划算，这是这一格唯一值得扫一眼的
         信息；没到那个份上它只是个参照值，跟原价一样"有就行、别抢眼"，所以不给
@@ -3381,7 +3383,7 @@ class MainWindow(QMainWindow):
         cell = self.MakeCell(
             str(avg),
             # 不变绿时给 None，让 MakeCell 照旧把整格文本当提示
-            tooltip=f"现价 {price} 低于近30天均价 {avg}" if cheaper else None,
+            tooltip=f"现价 {price} 低于30日均价 {avg}" if cheaper else None,
             color=theme.below_average_color(self.dark) if cheaper else None,
         )
         if cheaper:
@@ -3393,7 +3395,7 @@ class MainWindow(QMainWindow):
     def LowestCell(self, lowest, price, sold_out):
         """「史低价」格：历次抓到的最低价，现价正落在这个档位上时绿色加粗。
 
-        跟「近30天均价」一个路子：它是拿现价跟一条参照值比出来的"这会儿买划不划算"，
+        跟「30日均价」一个路子：它是拿现价跟一条参照值比出来的"这会儿买划不划算"，
         命中说明从记到过的最低价看，现在就是最便宜的一档。没命中的时候它只是个参照
         值（"有就行、别抢眼"），平常字色显示，跟均价那格一致。
 
@@ -3456,8 +3458,8 @@ class MainWindow(QMainWindow):
     def ExpectedCell(self, expected_price, price, sold_out):
         """「预期价格」格：到价了才变色，没到价就弱化显示。
 
-        没设 → 占位符 + 弱化色；设了没到价 → 「￥数字」+ 弱化色（它是用户设的
-        参照值，跟「原价」一样属于"有就行、别抢眼"）；到价 → 同样加「￥」再加粗 +
+        没设 → 占位符 + 弱化色；设了没到价 → 「¥数字」+ 弱化色（它是用户设的
+        参照值，跟「原价」一样属于"有就行、别抢眼"）；到价 → 同样加「¥」再加粗 +
         到价色，扫一眼就看得见。这里不用判"值是不是个价格"：能进到 expected_price
         的值要么是输入框校验过的，要么是 links 解析时认过数字的（认不出的那段会被
         当成名字的一部分，见 _split_fields）。
@@ -3492,7 +3494,7 @@ class MainWindow(QMainWindow):
         return cell
 
     def SetPriceCells(self, row, item):
-        """填「现价 / 史低价 / 原价 / 近30天均价」四格，外加跟着它们走的「预期价格」格。
+        """填「现价 / 史低价 / 原价 / 30日均价」四格，外加跟着它们走的「预期价格」格。
 
         取值优先级：这次抓到的 > 缓存里上次抓到的 > 占位符。抓失败时退回缓存，
         而不是把已经看到过的价格清掉——一次网络抖动不该让人白记一遍；代价是
@@ -3611,7 +3613,7 @@ class MainWindow(QMainWindow):
         link_item.setData(Qt.UserRole, url)
         self.table.setItem(row, COL_LINK, link_item)
         trend_item = self.MakeCell(
-            "点击",
+            "查看",
             tooltip="打开历史价格与成交走势（本机最低价 / 官方均价 / 成交量）",
             align=Qt.AlignCenter,
             color=theme.link_color(self.dark),
