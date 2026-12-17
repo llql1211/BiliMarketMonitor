@@ -2,7 +2,10 @@
 .pixi/*
 !.pixi/config.toml
 
+# Python 字节码缓存。pytest-xdist 的 worker 被打断时会留下 *.pyc.<pid> 这种
+# 半截文件，只写 *.pyc 挡不住，所以整个目录一起忽略
 *.pyc
+__pycache__/
 
 # 临时脚本与产物：用完就删，不进仓库（可复用的工具在 tools/）
 tmp/
