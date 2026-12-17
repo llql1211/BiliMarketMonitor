@@ -152,16 +152,19 @@ class TrendCanvas(QWidget):
         local_color.setAlpha(150)
         bar_w = max(2, min(14, int(step / 2) - 1))
         for x, row in zip(xs, self.rows):
+            # 柱以当天那列的中线 x 为轴左右对称，官方柱和本机柱同一套几何；
+            # 两者不会并排画（官方有数据就以官方为准），所以也不需要错开
+            bar_x = x - bar_w // 2
             volume = row.get("volume")
             if volume is not None:
                 # 官方有数据就以官方为准，本机那天的推算不再并排画
                 top_y = y_volume(volume)
-                painter.fillRect(x + 1, top_y, bar_w,
+                painter.fillRect(bar_x, top_y, bar_w,
                                  plot.y + plot.h - top_y, official_color)
             elif row.get("count") is not None:
                 local_count = row["count"]
                 top_y = y_volume(local_count)
-                painter.fillRect(x - bar_w // 2, top_y, bar_w,
+                painter.fillRect(bar_x, top_y, bar_w,
                                  plot.y + plot.h - top_y, local_color)
 
         # 本机最低价：绿色折线，只连确实抓到过的日期

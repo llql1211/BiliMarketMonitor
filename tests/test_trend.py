@@ -2,6 +2,7 @@
 
 import pytest
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QImage
 from PyQt5.QtWidgets import QMessageBox
 
 import app as app_module
@@ -214,6 +215,55 @@ def test_trend_hover_snaps_to_a_date(qapp):
     assert canvas.index_at(trend_dialog.PLOT_LEFT - 5, y) is None
     canvas.hover_index = 1
     canvas.grab()  # 有悬停线时也画得出来
+    canvas.close()
+    canvas.deleteLater()
+    flush_deferred_deletes(qapp)
+
+
+def test_volume_bars_are_centered_on_the_day(qapp):
+    """柱以当天那列的中线为轴：官方柱和本机柱同一套几何，都不许偏。
+
+    官方柱曾经从 ``x + 1`` 起画，整根右偏了半根多；这里量渲染出来的像素，
+    让「居中」有据可查，而不是靠读代码。
+    """
+    canvas = trend_dialog.TrendCanvas(False)
+    canvas.set_rows([
+        {"day": 1, "label": "11-20", "low_fen": None, "avg_fen": 700,
+         "volume": 4, "count": None, "sum_fen": None, "complete": 1,
+         "verified": False},
+        {"day": 2, "label": "11-21", "low_fen": None, "avg_fen": None,
+         "volume": None, "count": 4, "sum_fen": 2800, "complete": 1,
+         "verified": False},
+    ])
+    canvas.resize(700, 400)
+    image = QImage(canvas.size(), QImage.Format_ARGB32)
+    image.fill(Qt.white)
+    canvas.render(image)
+
+    # 贴着绘图区底边扫一行：这一行上只有柱子（网格线更低、折线更高、日期字更低）
+    y = canvas.height() - trend_dialog.PLOT_BOTTOM - 3
+    background = image.pixelColor(0, y)
+    spans, start = [], None
+    for x in range(image.width()):
+        filled = image.pixelColor(x, y) != background
+        if filled and start is None:
+            start = x
+        elif not filled and start is not None:
+            spans.append((start, x - 1))
+            start = None
+    if start is not None:
+        spans.append((start, image.width() - 1))
+
+    plot_w = canvas.width() - trend_dialog.PLOT_LEFT - trend_dialog.PLOT_RIGHT
+    step = plot_w / len(canvas.rows)
+    centers = [
+        trend_dialog.PLOT_LEFT + step * (i + 0.5) for i in range(len(canvas.rows))
+    ]
+    assert len(spans) == len(centers)
+    for (left, right), center in zip(spans, centers):
+        # 柱宽是偶数像素时中线只能落在两个像素之间，所以留半像素的余地
+        assert abs((left + right + 1) / 2 - center) <= 0.5
+
     canvas.close()
     canvas.deleteLater()
     flush_deferred_deletes(qapp)

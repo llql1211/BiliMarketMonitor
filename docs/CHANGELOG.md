@@ -34,4 +34,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ### Fixed
 
+- 走势图里官方成交的成交量柱之前整根右偏半个柱宽，跟当天那一列对不齐；现在与本机推算的灰柱一样以列中线为轴居中。
 - 预期价一列的货币符号改用半角 `¥`，去掉了它跟数字之间看着像空格的空隙。
