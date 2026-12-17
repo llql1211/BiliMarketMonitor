@@ -477,6 +477,16 @@ def trend_low_color(dark: bool) -> QColor:
     return price_delta_color(-1, dark)
 
 
+def trend_lowest_color(dark: bool) -> QColor:
+    """走势图里史低价的参考线：橙。
+
+    它跟每日最低价的绿线是同一条价位的两个说法（一个是这根横线，一个是那条
+    折线），同色就会在两边重合时糊成一根；换成橙之后按颜色就分得开，
+    画的时候也压在绿线下面（见 trend_dialog.paintEvent）。
+    """
+    return QColor("#ff9f45" if dark else "#e07000")
+
+
 def trend_official_color(dark: bool) -> QColor:
     """走势图里已与官方逐日数据对上的均价与成交量：粉。"""
     return QColor("#ff6faa" if dark else "#e83e8c")

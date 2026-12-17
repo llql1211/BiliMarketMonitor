@@ -267,3 +267,68 @@ def test_volume_bars_are_centered_on_the_day(qapp):
     canvas.close()
     canvas.deleteLater()
     flush_deferred_deletes(qapp)
+
+
+def test_lowest_line_is_orange_and_under_the_daily_low(qapp):
+    """史低价参考线换橙色，且压在每日最低价的绿线下面。
+
+    两者说的是同一个价位，同色又叠在一起就分不出是哪条。这里让两天的最低价
+    正好压在史低价上（绿线是横的、橙色虚线与它整条重合），再量像素：
+    两天之间的那一段该是绿的（橙被盖住），两头露在绿线之外的那截才是橙的。
+    """
+    for dark in (False, True):
+        orange = theme.trend_lowest_color(dark)
+        green = theme.trend_low_color(dark)
+        assert orange.name() != green.name()
+        assert orange.red() > orange.green()  # 橙：红多于绿
+        assert green.green() > green.red()  # 绿：反过来
+
+    canvas = trend_dialog.TrendCanvas(False)
+    canvas.set_rows([
+        {"day": 1, "label": "11-20", "low_fen": 700, "avg_fen": None,
+         "volume": None, "count": None, "sum_fen": None, "complete": 1,
+         "verified": False},
+        {"day": 2, "label": "11-21", "low_fen": 700, "avg_fen": None,
+         "volume": None, "count": None, "sum_fen": None, "complete": 1,
+         "verified": False},
+    ], lowest_fen=700)
+    canvas.resize(700, 400)
+    image = QImage(canvas.size(), QImage.Format_ARGB32)
+    image.fill(Qt.white)
+    canvas.render(image)
+
+    def is_green(color):
+        return (color.green() > color.red() + 30
+                and color.green() > color.blue() + 30)
+
+    def is_orange(color):
+        return (color.red() > color.green() + 30
+                and color.green() > color.blue() + 30)
+
+    plot_w = canvas.width() - trend_dialog.PLOT_LEFT - trend_dialog.PLOT_RIGHT
+    step = plot_w / len(canvas.rows)
+    xs = [
+        int(trend_dialog.PLOT_LEFT + step * (i + 0.5))
+        for i in range(len(canvas.rows))
+    ]
+    plot_h = canvas.height() - trend_dialog.PLOT_TOP - trend_dialog.PLOT_BOTTOM
+    # 两天的中点这一列上，只有那条横着的绿线是绿的，用它认出线的位置
+    middle = (xs[0] + xs[1]) // 2
+    green_rows = [
+        y for y in range(trend_dialog.PLOT_TOP, trend_dialog.PLOT_TOP + plot_h)
+        if is_green(image.pixelColor(middle, y))
+    ]
+    assert green_rows, "两天的绿点之间该连成一条横线"
+    line_y = green_rows[len(green_rows) // 2]
+
+    covered = range(xs[0] + 5, xs[1] - 4)
+    assert not any(is_orange(image.pixelColor(x, line_y)) for x in covered), \
+        "史低价虚线不该盖在绿色最低价线上"
+    # 虚线横贯整张图，绿线只连到两天那两点：两头露出来的那截得是橙的
+    exposed = list(range(trend_dialog.PLOT_LEFT + 4, xs[0] - 4))
+    exposed += list(range(xs[1] + 5, trend_dialog.PLOT_LEFT + plot_w - 3))
+    assert any(is_orange(image.pixelColor(x, line_y)) for x in exposed)
+
+    canvas.close()
+    canvas.deleteLater()
+    flush_deferred_deletes(qapp)

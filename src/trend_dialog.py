@@ -167,6 +167,18 @@ class TrendCanvas(QWidget):
                 painter.fillRect(bar_x, top_y, bar_w,
                                  plot.y + plot.h - top_y, local_color)
 
+        # 史低价（缓存里历次抓到的最低现价）：橙色横贯整张图的虚线，
+        # 不随上方范围切换而变；轴范围已把它算进去，不会画到框外。
+        # 画在价格线之前：它跟每日最低价的绿线是同一个价位的两种说法，
+        # 重合时该让绿线压在上面，颜色再分开一档（橙 / 绿）就不至于糊成一根。
+        if self.lowest_fen is not None:
+            lowest_y = y_price(self.lowest_fen / 100)
+            pen = QPen(theme.trend_lowest_color(self.dark))
+            pen.setStyle(Qt.DashLine)
+            pen.setWidthF(1.4)
+            painter.setPen(pen)
+            painter.drawLine(plot.x, lowest_y, plot.x + plot.w, lowest_y)
+
         # 本机最低价：绿色折线，只连确实抓到过的日期
         self._line(painter, xs, [(y_price(r["low_fen"] / 100)
                                   if r.get("low_fen") is not None else None)
@@ -185,16 +197,6 @@ class TrendCanvas(QWidget):
             else:
                 local_points.append(y_price(row["sum_fen"] / row["count"] / 100))
         self._line(painter, xs, local_points, theme.trend_local_color(self.dark), 1.4)
-
-        # 史低价（缓存里历次抓到的最低现价）：横贯整张图的虚线，
-        # 不随上方范围切换而变；轴范围已把它算进去，不会画到框外。
-        if self.lowest_fen is not None:
-            lowest_y = y_price(self.lowest_fen / 100)
-            pen = QPen(theme.trend_low_color(self.dark))
-            pen.setStyle(Qt.DashLine)
-            pen.setWidthF(1.4)
-            painter.setPen(pen)
-            painter.drawLine(plot.x, lowest_y, plot.x + plot.w, lowest_y)
 
         # 日期刻度：密的时候隔几个画一个，避免糊成一片
         every = max(1, (count + 7) // 8)
@@ -251,7 +253,7 @@ class TrendCanvas(QWidget):
         if self.lowest_fen is not None:
             items.append((
                 f"史低价（本机历次最低） {_yuan(self.lowest_fen)}",
-                theme.trend_low_color(self.dark), 52, True,
+                theme.trend_lowest_color(self.dark), 52, True,
             ))
         for text, color, dy, dashed in items:
             pen = QPen(color)
