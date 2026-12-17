@@ -40,6 +40,15 @@ def _amount(fen) -> str:
     return "¥" + (f"{fen / 100:.2f}" if fen % 100 else str(fen // 100))
 
 
+def dot_size(step: float) -> int:
+    """数据点的直径：约列间距的 1/3，夹在 4~8 像素之间。
+
+    点太细就看不出「这一天有个数」（官方日线稀疏时一天只有一个点，最需要
+    看清的就是它），太粗又会在日期密的时候跟相邻的点连成一条粗带。
+    """
+    return max(4, min(8, int(step / 3)))
+
+
 class TrendCanvas(QWidget):
     """上下两栏：上栏价格折线，下栏成交量柱；共用日期横轴。"""
 
@@ -180,15 +189,16 @@ class TrendCanvas(QWidget):
             painter.drawLine(plot.x, lowest_y, plot.x + plot.w, lowest_y)
 
         # 本机最低价：绿色折线，只连确实抓到过的日期
+        dot = dot_size(step)
         self._line(painter, xs, [(y_price(r["low_fen"] / 100)
                                   if r.get("low_fen") is not None else None)
                                  for r in self.rows],
-                   theme.trend_low_color(self.dark), 2.2)
+                   theme.trend_low_color(self.dark), 2.2, dot)
         # 官方均价：粉线
         self._line(painter, xs, [(y_price(r["avg_fen"] / 100)
                                   if r.get("avg_fen") is not None else None)
                                  for r in self.rows],
-                   theme.trend_official_color(self.dark), 2.2)
+                   theme.trend_official_color(self.dark), 2.2, dot)
         # 本机均价：官方没公布的那天才画灰线，有官方数据就以官方为准
         local_points = []
         for row in self.rows:
@@ -196,7 +206,8 @@ class TrendCanvas(QWidget):
                 local_points.append(None)
             else:
                 local_points.append(y_price(row["sum_fen"] / row["count"] / 100))
-        self._line(painter, xs, local_points, theme.trend_local_color(self.dark), 1.4)
+        self._line(painter, xs, local_points,
+                   theme.trend_local_color(self.dark), 1.4, dot)
 
         # 日期刻度：密的时候隔几个画一个，避免糊成一片
         every = max(1, (count + 7) // 8)
@@ -218,7 +229,7 @@ class TrendCanvas(QWidget):
 
         self._legend(painter, plot.x + 6, 4)
 
-    def _line(self, painter, xs, ys, color, width):
+    def _line(self, painter, xs, ys, color, width, dot=4):
         pen = QPen(color)
         pen.setWidthF(width)
         painter.setPen(pen)
@@ -236,9 +247,13 @@ class TrendCanvas(QWidget):
         for segment in segments:
             for start, end in zip(segment, segment[1:]):
                 painter.drawLine(start[0], start[1], end[0], end[1])
+        # 数据点压在折线上：点比线宽，露出来才看得出那是「测到的一天」。
+        # 实心（不设画刷的话 Qt 只描边，放大后是一串空心圈）
+        painter.setBrush(color)
         for x, y in zip(xs, ys):
             if y is not None:
-                painter.drawEllipse(x - 2, y - 2, 4, 4)
+                painter.drawEllipse(x - dot // 2, y - dot // 2, dot, dot)
+        painter.setBrush(Qt.NoBrush)
 
     def _legend(self, painter, x, y):
         font = painter.font()

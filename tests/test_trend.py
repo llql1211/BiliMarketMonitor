@@ -332,3 +332,62 @@ def test_lowest_line_is_orange_and_under_the_daily_low(qapp):
     canvas.close()
     canvas.deleteLater()
     flush_deferred_deletes(qapp)
+
+
+def test_data_dots_are_bolder_than_the_line(qapp):
+    """数据点比折线粗一截：日期稀疏时量得出那「一坨」，日期密时不至于更小。"""
+    assert trend_dialog.dot_size(400) == 8  # 上限：再疏也不超过 8
+    assert trend_dialog.dot_size(20) == 6
+    assert trend_dialog.dot_size(4) == 4  # 下限：再密也不小于 4
+    sizes = [trend_dialog.dot_size(step) for step in range(1, 200)]
+    assert sizes == sorted(sizes)  # 日期越密，点越小
+
+    canvas = trend_dialog.TrendCanvas(False)
+    canvas.set_rows([
+        {"day": 1, "label": "11-20", "low_fen": 700, "avg_fen": None,
+         "volume": None, "count": None, "sum_fen": None, "complete": 1,
+         "verified": False},
+        {"day": 2, "label": "11-21", "low_fen": 700, "avg_fen": None,
+         "volume": None, "count": None, "sum_fen": None, "complete": 1,
+         "verified": False},
+    ])
+    canvas.resize(700, 400)
+    image = QImage(canvas.size(), QImage.Format_ARGB32)
+    image.fill(Qt.white)
+    canvas.render(image)
+
+    def is_green(color):
+        return (color.green() > color.red() + 30
+                and color.green() > color.blue() + 30)
+
+    plot_w = canvas.width() - trend_dialog.PLOT_LEFT - trend_dialog.PLOT_RIGHT
+    step = plot_w / len(canvas.rows)
+    xs = [
+        int(trend_dialog.PLOT_LEFT + step * (i + 0.5))
+        for i in range(len(canvas.rows))
+    ]
+
+    def green_rows(x):
+        return [
+            y for y in range(trend_dialog.PLOT_TOP,
+                             canvas.height() - trend_dialog.PLOT_BOTTOM)
+            if is_green(image.pixelColor(x, y))
+        ]
+
+    def longest_green_run(y):
+        best = run = 0
+        for x in range(xs[0] - 7, xs[0] + 8):
+            run = run + 1 if is_green(image.pixelColor(x, y)) else 0
+            best = max(best, run)
+        return best
+
+    dot_rows = green_rows(xs[0])
+    assert len(dot_rows) >= 6  # 点：8 像素的实心圆
+    assert len(dot_rows) > len(green_rows((xs[0] + xs[1]) // 2)) + 1  # 线：2.2 像素
+    # 离圆心两像素那一行还得是一整段绿：只描边的话那里是两个小弧，中间空着
+    center_y = (dot_rows[0] + dot_rows[-1]) // 2
+    assert longest_green_run(center_y - 2) >= 5
+
+    canvas.close()
+    canvas.deleteLater()
+    flush_deferred_deletes(qapp)

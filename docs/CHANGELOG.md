@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 
 ### Changed
 
+- 走势图的数据点改成实心圆，直径从 4 像素改成随日期密度在 4~8 像素之间：官方日线稀疏时一天只有一个点，原来细得看不清是哪几天。
 - 表头「近30天均价」改成「30日均价」，列宽从 90 调到 80；「近期趋势」改成「价格走势」，列宽保持 70（四个字需要 70px 才放得下）。
 
 ### Fixed
