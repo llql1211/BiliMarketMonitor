@@ -13,6 +13,8 @@
 代价是「加一项配置」要动两处，由 tests/test_settings.py 盯着别漏。
 """
 
+import re
+
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
@@ -44,6 +46,7 @@ NUMBER = "number"
 TEXT = "text"
 COLOR = "color"
 ENUM = "enum"
+KEYWORDS = "keywords"
 
 # 三页签：(内部名, 标题)。顺序就是标签页从左到右的顺序
 SECTIONS = (
@@ -98,6 +101,11 @@ FIELDS = (
         "categories_enabled", "开启分类", BOOL,
         "按 watchlist 里的「- 类别名」分组显示，表头上方多一排分类跳转按钮；默认关闭",
         "basic", group="界面",
+    ),
+    Field(
+        "filter_keywords", "筛选关键词预设", KEYWORDS,
+        "用逗号分隔；筛选栏的下拉框里可选这些关键词",
+        "basic", group="界面", hint="手办, 谷子",
     ),
     Field(
         "detail_url_template", "详情页链接模板", TEXT,
@@ -413,6 +421,16 @@ class SettingsDialog(QDialog):
             combo.setCurrentIndex(index if index >= 0 else 0)
             self.combos.append(combo)
             return combo
+        if field.kind == KEYWORDS:
+            if isinstance(current, (list, tuple)):
+                current = ", ".join(
+                    str(item) for item in current if isinstance(item, str)
+                )
+            editor = QLineEdit(str(current or ""))
+            if field.hint:
+                editor.setPlaceholderText(field.hint)
+                self.placeholder_editors.append(editor)
+            return editor
 
         text = number_text(current) if field.kind == NUMBER else str(current or "")
         editor = QLineEdit(text)
@@ -474,6 +492,9 @@ class SettingsDialog(QDialog):
         if field.kind == ENUM:
             return self.editors[field.key].currentData(), None
         text = self.editors[field.key].text().strip()
+        if field.kind == KEYWORDS:
+            parts = re.split(r"[,，、;；\n]", text)
+            return [part.strip() for part in parts if part.strip()], None
         if field.kind != NUMBER:
             return text, None
         try:

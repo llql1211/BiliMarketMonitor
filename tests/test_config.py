@@ -326,6 +326,9 @@ def test_auto_poll_defaults_are_off(data_files):
     assert cfg["auto_poll_wake_seconds"] == 60.0
     assert cfg["auto_poll_scope"] == "all"
     assert cfg["auto_poll_show_summary"] is False
+    assert cfg["auto_poll_downgrade_enabled"] is True
+    assert cfg["auto_poll_downgrade_interval_minutes"] == 1440.0
+    assert cfg["auto_poll_downgrade_no_deal_days"] == 7.0
 
 
 def test_auto_poll_user_config_overrides_example(data_files):
@@ -757,6 +760,7 @@ def test_save_config_quotes_awkward_strings(data_files):
         ("notify_enabled", False),
         ("notify_min_interval_seconds", 60),
         ("deal_highlight_color", "#123456"),
+        ("filter_keywords", ["手办", "谷子"]),
     ],
 )
 def test_save_config_round_trips(data_files, key, value):
@@ -820,3 +824,37 @@ def test_check_value_returns_the_validated_value():
 def test_check_value_survives_an_unregistered_key():
     """没登记校验规则的键也有一句话，不是空原因。"""
     assert config.check_value("nope", 1) == (None, "没有校验规则")
+
+
+# ---------------- 筛选关键词预设 ----------------
+
+
+def test_filter_keywords_are_stripped_and_deduplicated(data_files):
+    """关键词预设是字符串列表：去空白、去空串、按出现顺序去重。"""
+    _remove(data_files, "config.example.toml")
+    _write(
+        data_files, "config.toml",
+        'filter_keywords = ["手办", " 谷子 ", "", "手办"]\n',
+    )
+    cfg, warnings = config.load_config()
+
+    assert cfg["filter_keywords"] == ["手办", "谷子"]
+    assert not [w for w in warnings if "filter_keywords" in w]
+
+
+@pytest.mark.parametrize("raw_value, expected_keyword", [
+    ('"手办"', "字符串列表"),      # 写成一个字符串不算列表
+    ("[1, 2]", "不是字符串"),
+    ('["' + "x" * 41 + '"]', "40"),
+    ("[" + ", ".join('"k%d"' % i for i in range(51)) + "]", "最多 50"),
+])
+def test_invalid_filter_keywords_rejected(data_files, raw_value, expected_keyword):
+    """形状不对的关键词预设整项忽略，退回默认的空列表并留一条警告。"""
+    _remove(data_files, "config.example.toml")
+    _write(data_files, "config.toml", f"filter_keywords = {raw_value}\n")
+    cfg, warnings = config.load_config()
+
+    assert cfg["filter_keywords"] == []
+    assert any(
+        expected_keyword in w and "filter_keywords" in w for w in warnings
+    )

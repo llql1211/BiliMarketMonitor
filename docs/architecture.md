@@ -544,6 +544,26 @@ GET https://mall.bilibili.com/mall-c-search/items/info?itemsId=<item_id>&shopId=
   已经覆盖到按「查看上次总结」弹出的那个窗口，因为 `summary_dialog` 始终
   指向当前打开的那一个。
 
+**筛选栏**（`app.ItemMatchesFilters` / `VisibleItemIndices` / `RenderTable`）
+
+- 筛选状态只在内存里：`filter_conditions`（四个条件开关）、`filter_keyword`（预设下拉）、
+  `filter_search_text`（搜索框）。条件之间取交集；判据复用 `at_lowest` /
+  `expected_reached` / `below_average`，取值优先级跟 `SetPriceCells` 一致
+  （本次抓到的 > 缓存里的）。关键词匹配商品名；搜索匹配商品名 / clusterID /
+  分类 / 店铺名，空格分隔的多个词都须命中。
+- 筛选栏整体放在 `filter_bar_widget` 里，默认收起，由分类按钮那一行最右边的
+  「展开筛选 / 收起筛选」按钮（`ToggleFilterBar()` / `SetFilterExpanded()`）控制显隐；
+  收起不会清空条件，按钮在有条件生效时显示「展开筛选（筛选中）」。
+- **筛选不改变 `self.rows`**，只在 `RenderTable` 里决定画哪些商品：`VisibleItemIndices()`
+  给出行模型里可见的下标，`table_items` / `item_rows` 里被筛掉的行是 `None`。
+  因此所有按表格行号读写的地方仍要先过 `ItemIndexAt()` / `TableRowOfItem()`；
+  `OnResultReady` 遇到 `table_row is None` 也要照常写缓存、算总结和通知，不能提前 return。
+- 筛选开着时分类表头只画有命中商品的分类（没有筛选时保留空分类表头）；分类按钮计数
+  也按可见商品算。`section_ranges` 仍按全部行算，因为它给拖拽落点当商品下标边界。
+- 关键词预设来自 `config.filter_keywords`（字符串列表），`ApplyConfig()` 时重列下拉框；
+  改收藏 / 预期价、抓取回填后，如果某件商品的筛选命中状态变了就重画表格。
+  点总结里的商品名发现它被筛掉时先 `ClearFilters()` 再定位。
+
 **报告里的商品名可点**（`app._name_html` / `SummaryDialog.name_clicked` / `OnSummaryItemClicked`）
 
 总结窗口的正文从 `QTextEdit` 换成了 `QTextBrowser`（`setOpenLinks(False)`）：三块明细（含累积
@@ -775,6 +795,7 @@ pixi run shot           # 出图在 tmp/out/，每个场景深色/浅色各一�
 | 累积确认（攒什么、什么时候清零、顶部那句话） | 判据 `app.ack_change()` / `ack_new_deals()` / `ack_reached()` / `BuildAckSummary()`；写入 `store.acknowledge()` / `init_ack_if_empty()`（列在 `ITEM_COLUMNS`）；按钮与那句提示在 `SummaryDialog.btn_ack` / `MainWindow.ack_label` |
 | 清单接受的写法 | `links.parse_line()` / `_split_fields()`；分类表头在 `links.parse_section()` |
 | 分类的显示、表头行、跳转按钮、右键移动 | `app.RenderTable()` / `FillHeaderRow()` / `UpdateCategoryBar()` / `OnTableContextMenu()` / `MoveSelectedToCategory()`；行号映射见 `ItemIndexAt()` / `TableRowOfItem()`；开关是 `config.categories_enabled`，样色在 `theme.section_*_color()` |
+| 筛选栏的条件、关键词预设、搜索与展开/收起 | `app.InitUI()` 里的 `category_row` / `filter_bar_widget`、`ItemMatchesFilters()` / `VisibleItemIndices()` / `UpdateFilterPresets()` / `ClearFilters()` / `ToggleFilterBar()` / `SetFilterExpanded()`；`RenderTable()` 只画可见行，抓取回填在 `OnResultReady()`；配置项 `filter_keywords`（`config.py` / `settings.FIELDS`）；选中样式在 `theme.DARK_QSS` 的 `QPushButton:checked` |
 | 收藏的写回、回滚与星标 | 交互在 `app.ToggleFavorite()`；清单那段在 `links.parse_line()` / `_strip_favorite()`，缓存那列由 `store.sync()` / `set_favorite()` 写，星标颜色在 `theme.favorite_color()` |
 | 自动抓取的间隔、范围、总结开关与降档 | `data/config.toml` 的 `auto_poll_*` 各项，校验在 `config.py`；调度在 `app.ScheduleAutoPoll()` / `OnAutoPoll()` / `AutoPollScopeRows()` / `AutoPollTasks()`；降档判据在 `app.IsDowngradedItem()` / `HasRecentDeal()` / `DowngradeDue()` / `LastFetchAt()`；「一觉醒来补上错过的这一拍」靠 `app.AutoPollDue()`（monotonic + 墙钟两个期限）与一次等待上限 `auto_poll_wake_seconds`（`app.AutoPollWakeMs()`） |
 | 企业微信推送的开关、地址、限流 | `data/config.toml` 的 `notify_*` 八项，校验在 `config.py`；正文在 `app.BuildNotifyMarkdown()`，发送在 `notifier.py` |

@@ -664,6 +664,28 @@ def _main_categories_reload(dark):
     return window
 
 
+@scene("main-filter", settle=1.5)
+def _main_filter(dark):
+    """筛选栏生效的样子：勾上「收藏」，看选中态、剩余行与件数提示。"""
+    import app
+    import links
+
+    window = app.MainWindow()
+    window.ApplyTheme(dark)
+    window.resize(1280, 720)
+    path = links.default_watchlist_path()
+    if os.path.exists(path):
+        window.LoadWatchlist(path)
+    # 只改这个窗口里的内存值：给下拉框摆两个预设，看它有多宽
+    window.config["filter_keywords"] = ["手办", "谷子"]
+    window.UpdateFilterPresets()
+    window.SetFilterExpanded(True)
+    window.filter_buttons["favorite"].click()
+    seed_sample_fetches(window)
+    window.ReportStartupNotes()
+    return window
+
+
 def _status_window(dark):
     """真窗口，状态栏那行字留给调用方去写。
 

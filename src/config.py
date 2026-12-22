@@ -32,6 +32,9 @@ DEFAULTS = {
     # 商品分类：开启后表格按 watchlist 里的「- 类别名」分组，并显示分类跳转按钮。
     # 默认关闭，老清单（没有分类表头）的界面和以前完全一样
     "categories_enabled": False,
+    # 筛选栏的关键词预设：字符串列表，按商品名做包含匹配（不区分大小写）。
+    # 自定义预设关键词，默认空
+    "filter_keywords": [],
     # 自动抓取：按固定间隔反复抓，间隔从上一轮结束算起；
     # 范围 all = 清单全部，favorite = 只抓收藏的，sold_out = 只抓缓存里记着售罄的
     "auto_poll_enabled": False,
@@ -179,11 +182,14 @@ def _toml_literal(value):
 
     数字一律当浮点写（`60.0`）：间隔、超时这些项在 DEFAULTS 里本来就是 float，
     写成 `60` 会变成整数，读回来虽然过得了校验，但跟默认值的类型对不上。
+    字符串列表（筛选关键词预设）写成 TOML 数组，逐项照字符串转义。
     """
     if isinstance(value, bool):  # 得排在 int 前面：bool 是 int 的子类
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return repr(float(value))
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_literal(item) for item in value) + "]"
     text = str(value)
     # 基本字符串里只有反斜杠和引号要转义；换行、回车这类控制字符直接去掉——
     # 它们写进去就成了两个键值行，下次读回来整份配置都乱
@@ -340,6 +346,35 @@ def _check_positive_number(value, key, label, warnings):
     return _check_number(value, key, label, warnings, allow_zero=False)
 
 
+def _check_keywords(value, key, label, warnings):
+    """关键词预设：只认字符串列表，去空白、去重、限数量与单条长度。
+
+    不是列表（比如手写成一个字符串）时整项忽略退回默认值：按字面去拆字符串
+    会把「手办」拆成一堆单字，不如说清楚这一项要的是列表。空串条目丢掉，
+    不为了一个逗号多出一颗空按钮。
+    """
+    if not isinstance(value, list):
+        warnings.append(f"{label}配置的 {key} 必须是字符串列表（如 [\"手办\", \"谷子\"]），已忽略")
+        return None
+    keywords = []
+    for item in value:
+        if not isinstance(item, str):
+            warnings.append(f"{label}配置的 {key} 里有不是字符串的项，已忽略")
+            return None
+        text = item.strip()
+        if not text:
+            continue
+        if len(text) > 40:
+            warnings.append(f"{label}配置的 {key} 里的关键词不能超过 40 个字符，已忽略")
+            return None
+        if text not in keywords:
+            keywords.append(text)
+    if len(keywords) > 50:
+        warnings.append(f"{label}配置的 {key} 最多 50 个关键词，已忽略")
+        return None
+    return keywords
+
+
 def _check_wake_seconds(value, key, label, warnings):
     """核对间隔：1 秒起、最多 1 小时。
 
@@ -384,6 +419,7 @@ _VALIDATORS = {
     "deal_highlight_within_hours": _check_non_negative_number,
     "deal_highlight_color": _check_color,
     "categories_enabled": _check_bool,
+    "filter_keywords": _check_keywords,
     "auto_poll_enabled": _check_bool,
     "auto_poll_interval_minutes": _check_positive_number,
     "auto_poll_wake_seconds": _check_wake_seconds,

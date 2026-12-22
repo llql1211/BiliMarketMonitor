@@ -131,6 +131,12 @@ QPushButton:hover {
 QPushButton:pressed {
     background-color: #2a2c31;
 }
+QPushButton:checked {
+    /* 筛选栏那几个条件开关：勾上时要一眼看得出来，不靠原生样式那点差别 */
+    background-color: #3d5a80;
+    border-color: #6cb6ff;
+    color: #ffffff;
+}
 QPushButton:disabled {
     color: #7a7d85;
     border-color: #3a3c42;
@@ -378,6 +384,15 @@ def deal_highlight_color(text) -> QColor:
 def muted_color(dark: bool) -> QColor:
     """次要信息的弱化色（「原价」这类"有就行、别抢眼"的内容用它）。"""
     return QColor(MUTED_COLOR_DARK if dark else MUTED_COLOR_LIGHT)
+
+
+def button_text_color(dark: bool) -> QColor:
+    """按钮正文的颜色，跟两套 QSS 里 QPushButton 的 color 对齐。
+
+    给自绘图标用（筛选栏展开/收起按钮前面的三角形）：图标不跟着 QSS 的文字色走，
+    得按当前主题自己取。
+    """
+    return QColor("#e3e3e3" if dark else "#000000")
 
 
 def section_bg_color(dark: bool) -> QColor:

@@ -125,6 +125,17 @@ def test_values_are_filled_in(dialog):
     assert d.editors["auto_poll_scope"].currentData() == "favorite"
 
 
+def test_keyword_presets_round_trip(dialog):
+    """关键词预设：列表回填成逗号分隔的文本，改完再拆回列表。"""
+    d = dialog(filter_keywords=["手办", "谷子"])
+    assert d.editors["filter_keywords"].text() == "手办, 谷子"
+
+    d.editors["filter_keywords"].setText("立牌，徽章、手办")
+    d.OnAccept()
+
+    assert d.Values()["filter_keywords"] == ["立牌", "徽章", "手办"]
+
+
 def test_every_row_has_a_question_badge_with_a_tip(dialog):
     """一行一个圈「？」，每个都挂着悬停提示。"""
     d = dialog()

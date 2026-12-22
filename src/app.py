@@ -25,6 +25,7 @@ from PyQt5.QtCore import (
     QItemSelectionModel,
     QObject,
     QPoint,
+    QPointF,
     QRect,
     QSize,
     Qt,
@@ -45,10 +46,12 @@ from PyQt5.QtGui import (
     QPalette,
     QPen,
     QPixmap,
+    QPolygonF,
 )
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -56,6 +59,7 @@ from PyQt5.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -138,6 +142,26 @@ COL_LINK = 12
 #「clusterId | 名称」。
 HEADERS = ["收藏", "图片", "商品名", "现价", "史低价", "预期价", "原价",
            "30日均价", "成交1", "成交2", "成交3", "价格走势", "链接"]
+
+# 表格上方的筛选栏：四个条件开关（可多选，取交集）+ 关键词预设下拉 + 搜索框。
+# 键名只在这一层用，跟 config 里的 filter_keywords 没有关系
+FILTER_BUTTONS = (
+    ("favorite", "收藏", "只看收藏的商品"),
+    ("lowest", "史低价", "只看现价等于史低价的商品（售罄不算）"),
+    ("target", "低于预期价", "只看现价低于预期价的商品（没设预期价的不算）"),
+    ("avg", "低于30日均价", "只看现价低于30日均价的商品（售罄不算）"),
+)
+FILTER_LABEL_TEXT = "筛选"
+FILTER_KEYWORD_ALL_TEXT = "关键词：全部"
+FILTER_SEARCH_PLACEHOLDER = "搜索商品名 / ID / 分类 / 店铺"
+FILTER_CLEAR_TEXT = "清除筛选"
+FILTER_EXPAND_TEXT = "展开筛选"
+FILTER_COLLAPSE_TEXT = "收起筛选"
+FILTER_EXPAND_ACTIVE_TEXT = "展开筛选（筛选中）"
+FILTER_ARROW_SIZE = 10  # 展开/收起按钮前面那颗三角形的边长（像素）
+FILTER_COUNT_TEXT = "共 {total} 件"
+FILTER_COUNT_ACTIVE_TEXT = "筛选出 {shown} / {total} 件"
+FILTER_COUNT_TIP = "筛选栏命中的商品件数 / 清单总件数"
 
 PENDING_TEXT = "…"      # 等待抓取
 NO_DATA_TEXT = "—"      # 无数据
@@ -2244,6 +2268,19 @@ class MainWindow(QMainWindow):
         self.section_ranges = {}  # 分类名 -> (start_item, end_item)（end 不含）
         self.category_buttons = []  # 分类跳转按钮，抓取中要禁用「＋ 分类」
         self.btn_new_category = None
+        # 筛选栏的状态：条件开关、选中的关键词预设、搜索词。它们只活在本次运行里，
+        # 重画表格/刷新清单都保留；筛选不改变 self.rows，只决定哪些行画进表格
+        self.filter_conditions = {key: False for key, _, _ in FILTER_BUTTONS}
+        self.filter_keyword = ""
+        self.filter_search_text = ""
+        self.filter_buttons = {}
+        self.filter_keyword_combo = None
+        self.filter_search = None
+        self.filter_count_label = None
+        self.btn_clear_filter = None
+        self.filter_bar_widget = None
+        self.btn_toggle_filter = None
+        self.filter_expanded = False  # 筛选栏默认收起，点「展开筛选」才露出
         self.row_urls = {}       # 行号 -> 详情页链接
         self.row_images = {}     # 行号 -> 缩略图原始地址（下载回来时用来认领）
         self.icons = {}          # 缩略图原始地址 -> QPixmap，重画表格时复用
@@ -2446,7 +2483,71 @@ class MainWindow(QMainWindow):
         self.category_layout.setSpacing(6)
         self.category_scroll.setWidget(self.category_bar)
         self.category_scroll.setVisible(False)
-        layout.addWidget(self.category_scroll)
+        # 分类按钮和「展开筛选」共用一行：分类开关关着时这行只剩右边的按钮，
+        # 筛选栏收起后仍有地方把它叫回来
+        category_row = QHBoxLayout()
+        category_row.addWidget(self.category_scroll, 1)
+        self.btn_toggle_filter = QPushButton(FILTER_EXPAND_TEXT)
+        self.btn_toggle_filter.setToolTip(
+            "展开 / 收起筛选栏\n收起后已勾的条件、关键词和搜索词仍然生效"
+        )
+        self.btn_toggle_filter.clicked.connect(self.ToggleFilterBar)
+        category_row.addWidget(self.btn_toggle_filter, 0, Qt.AlignRight)
+        layout.addLayout(category_row)
+
+        # 筛选栏：默认收起，由上面那行的「展开筛选」按钮控制显隐；收起只是不占地方，
+        # 已选条件仍然生效。
+        # 条件开关可多选（取交集）；关键词预设来自 config 的 filter_keywords；
+        # 搜索框匹配商品名 / clusterID / 分类 / 店铺名，空格分隔的多个词都须命中。
+        self.filter_bar_widget = QWidget()
+        filter_bar = QHBoxLayout(self.filter_bar_widget)
+        filter_bar.setContentsMargins(0, 0, 0, 0)
+        filter_bar.addWidget(QLabel(FILTER_LABEL_TEXT))
+        for key, text, tip in FILTER_BUTTONS:
+            button = QPushButton(text)
+            button.setCheckable(True)
+            button.setToolTip(tip + "\n再点一次取消；多个条件同时勾选时取交集")
+            button.toggled.connect(
+                lambda checked, name=key: self.OnFilterToggled(name, checked)
+            )
+            self.filter_buttons[key] = button
+            filter_bar.addWidget(button)
+        self.filter_keyword_combo = theme.ComboBox(dark=False)
+        self.filter_keyword_combo.setToolTip(
+            "按 config.toml 里的 filter_keywords 预设筛选商品名（不区分大小写）\n"
+            "选「关键词：全部」就是不按关键词筛"
+        )
+        self.filter_keyword_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.filter_keyword_combo.setMinimumContentsLength(8)
+        self.filter_keyword_combo.setMaximumWidth(180)
+        self.filter_keyword_combo.currentIndexChanged.connect(
+            self.OnFilterKeywordChanged
+        )
+        filter_bar.addWidget(self.filter_keyword_combo)
+        self.filter_search = QLineEdit()
+        self.filter_search.setPlaceholderText(FILTER_SEARCH_PLACEHOLDER)
+        self.filter_search.setClearButtonEnabled(True)
+        self.filter_search.setMinimumWidth(180)
+        self.filter_search.setMaximumWidth(320)
+        self.filter_search.setToolTip(
+            "按商品名、clusterID、分类、店铺名搜索（不区分大小写）\n"
+            "空格分隔的多个词都要命中；和上面的条件取交集"
+        )
+        self.filter_search.textChanged.connect(self.OnFilterSearchChanged)
+        filter_bar.addWidget(self.filter_search, 1)
+        self.filter_count_label = QLabel()
+        self.filter_count_label.setToolTip(FILTER_COUNT_TIP)
+        filter_bar.addWidget(self.filter_count_label)
+        self.btn_clear_filter = QPushButton(FILTER_CLEAR_TEXT)
+        self.btn_clear_filter.setToolTip("清空关键词、搜索词和所有筛选条件")
+        self.btn_clear_filter.clicked.connect(self.ClearFilters)
+        filter_bar.addWidget(self.btn_clear_filter)
+        layout.addWidget(self.filter_bar_widget)
+        self.filter_bar_widget.setVisible(self.filter_expanded)
+        self.UpdateFilterPresets()
+        self.UpdateFilterCountLabel()
 
         # 表格
         self.table = ReorderableTable(0, len(HEADERS))
@@ -2674,9 +2775,10 @@ class MainWindow(QMainWindow):
                 return self.item_rows[item_index]
         return None
 
-    def FillHeaderRow(self, row, category):
+    def FillHeaderRow(self, row, category, count=None):
         """填一行横跨整个表格的分类表头。"""
-        count = sum(1 for item in self.rows if item["entry"].category == category)
+        if count is None:
+            count = sum(1 for item in self.rows if item["entry"].category == category)
         cell = QTableWidgetItem(f"  {category}  ·  {count} 件")
         cell.setFlags(Qt.ItemIsEnabled)
         cell.setBackground(QBrush(theme.section_bg_color(self.dark)))
@@ -2710,18 +2812,25 @@ class MainWindow(QMainWindow):
         for item in self.rows:
             self._AddCategoryName(item["entry"].category)
 
+        # 筛选只决定「画哪些商品」，self.rows 的顺序和内容一个都不动；
+        # 分类表头在这时也只画还有可见商品的那些类
+        visible = self.VisibleItemIndices()
+        filtering = self.FiltersActive()
         buckets = {category: [] for category in self.categories}
-        for item_index, item in enumerate(self.rows):
+        for item_index in visible:
+            item = self.rows[item_index]
             buckets.setdefault(item["entry"].category, []).append(item_index)
 
         plan = []
         if self.config["categories_enabled"]:
             for category in self.categories:
+                if filtering and not buckets.get(category):
+                    continue  # 筛选时没有命中商品的分类不画空表头
                 plan.append(("header", category))
                 for item_index in buckets.get(category, []):
                     plan.append(("item", item_index))
         else:
-            for item_index in range(len(self.rows)):
+            for item_index in visible:
                 plan.append(("item", item_index))
 
         self.table.setRowCount(len(plan))
@@ -2729,15 +2838,15 @@ class MainWindow(QMainWindow):
         self.row_urls.clear()
         self.row_images.clear()  # 行号会整体挪位，缩略图的归属得跟着重算
 
-        positions = {category: [] for category in self.categories}
         for row, (kind, value) in enumerate(plan):
             if kind == "header":
                 category = value
                 self.table_items.append(None)
                 self.table_categories.append(category)
                 self.section_rows[category] = row
-                self.FillHeaderRow(row, category)
-                positions.setdefault(category, [])
+                self.FillHeaderRow(
+                    row, category, len(buckets.get(category, []))
+                )
             else:
                 item_index = value
                 item = self.rows[item_index]
@@ -2745,17 +2854,24 @@ class MainWindow(QMainWindow):
                 self.table_items.append(item_index)
                 self.item_rows[item_index] = row
                 self.table_categories.append(category)
-                positions.setdefault(category, []).append(item_index)
                 self.FillRow(row, item)
+        # 分类在行模型里的区间按全部行算（不管筛没筛）——拖拽落点拿它当商品下标
+        # 边界，拿可见行数去加会错位到别的商品上
         for category in self.categories:
-            items = positions.get(category, [])
-            start = items[0] if items else self._CategoryStart(category)
-            self.section_ranges[category] = (start, start + len(items))
+            all_items = [
+                i for i, item in enumerate(self.rows)
+                if item["entry"].category == category
+            ]
+            start = all_items[0] if all_items else self._CategoryStart(category)
+            end = all_items[-1] + 1 if all_items else start
+            self.section_ranges[category] = (start, end)
             if not self.config["categories_enabled"]:
-                self.section_rows[category] = items[0] if items else None
+                shown = buckets.get(category, [])
+                self.section_rows[category] = shown[0] if shown else None
 
         self.NumberRows()
         self.UpdateCategoryBar()
+        self.UpdateFilterCountLabel()
         self.UpdateUpdatedLabel()
         # 顶部那句累积状态跟着重画一起刷新（增删、排序、刷新清单、确认之后都会走到
         # 这儿）：它数的是"清单里这些商品攒了多少变化"，商品没了就得跟着变
@@ -2793,8 +2909,10 @@ class MainWindow(QMainWindow):
             self.category_scroll.setVisible(False)
             return
 
+        visible = self.VisibleItemIndices()
         counts = {category: 0 for category in self.categories}
-        for item in self.rows:
+        for item_index in visible:
+            item = self.rows[item_index]
             category = item["entry"].category
             counts[category] = counts.get(category, 0) + 1
 
@@ -2810,7 +2928,7 @@ class MainWindow(QMainWindow):
             return button
 
         add(
-            f"{links.ALL_CATEGORY} {len(self.rows)}",
+            f"{links.ALL_CATEGORY} {len(visible)}",
             self.ScrollToTop,
             "回到表格最上面",
         )
@@ -2827,6 +2945,232 @@ class MainWindow(QMainWindow):
         self.category_scroll.setVisible(True)
         if self.btn_new_category is not None:
             self.btn_new_category.setEnabled(not self.IsPolling())
+
+    # ---------------- 筛选 ----------------
+
+    def FiltersActive(self) -> bool:
+        """有没有任何一个筛选条件生效（用来决定是否跳过重画等）。"""
+        return (
+            any(self.filter_conditions.values())
+            or bool(self.filter_keyword.strip())
+            or bool(self.filter_search_text.strip())
+        )
+
+    def VisibleItemIndices(self):
+        """当前筛选下该画进表格的商品下标；没开筛选就是全部。"""
+        if not self.FiltersActive():
+            return list(range(len(self.rows)))
+        return [
+            i for i, item in enumerate(self.rows) if self.ItemMatchesFilters(item)
+        ]
+
+    @staticmethod
+    def CurrentPriceValues(item):
+        """筛选用到的现价 / 售罄 / 30日均价：跟表格显示同一优先级。
+
+        本次抓到了就取本次的，抓失败或还没抓过退回缓存里上一轮的——跟
+        SetPriceCells 的口径一致，筛选结果才跟屏幕上看到的那一行对得上。
+        """
+        values = item.get("values") or {}
+        record = item.get("record") or {}
+        if values.get("ok"):
+            return (
+                values.get("price"),
+                values.get("sold_out"),
+                values.get("avg_price"),
+            )
+        return (
+            record.get("price_text"),
+            record.get("sold_out"),
+            record.get("avg_text"),
+        )
+
+    def ItemMatchesFilters(self, item) -> bool:
+        """这件商品是否满足当前全部筛选条件（条件之间取交集）。"""
+        entry = item["entry"]
+        record = item.get("record") or {}
+        values = item.get("values") or {}
+        conditions = self.filter_conditions
+
+        if conditions.get("favorite") and not entry.favorite:
+            return False
+        price, sold_out, avg = self.CurrentPriceValues(item)
+        if conditions.get("lowest") and not at_lowest(
+            price, record.get("lowest_price"), sold_out
+        ):
+            return False
+        if conditions.get("target"):
+            if not expected_display(entry.expected_price) or not expected_reached(
+                entry.expected_price, price, sold_out
+            ):
+                return False
+        if conditions.get("avg") and not below_average(price, avg, sold_out):
+            return False
+
+        name = (
+            values.get("name")
+            or record.get("name")
+            or entry.name
+            or entry.cluster_id
+        )
+        keyword = self.filter_keyword.strip()
+        if keyword and keyword.casefold() not in str(name).casefold():
+            return False
+
+        terms = self.filter_search_text.casefold().split()
+        if terms:
+            shop = values.get("shop")
+            shop_name = (
+                shop.get("name")
+                if isinstance(shop, dict) and isinstance(shop.get("name"), str)
+                else ""
+            ) or record.get("shop_name") or ""
+            haystack = " ".join(
+                str(part)
+                for part in (name, entry.cluster_id, entry.category, shop_name)
+                if part
+            ).casefold()
+            if not all(term in haystack for term in terms):
+                return False
+        return True
+
+    def ApplyFilters(self):
+        """筛选条件变了：重画表格，选中态按商品搬回去。"""
+        selected = self.SelectedClusterIds()
+        self.RenderTable()
+        self.SelectItems(selected)
+
+    def RefreshFilteredView(self) -> bool:
+        """数据变了之后如果开着筛选就重画（抓取回填、改收藏/预期价后调）。"""
+        if not self.FiltersActive():
+            return False
+        selected = self.SelectedClusterIds()
+        self.RenderTable()
+        self.SelectItems(selected)
+        return True
+
+    def OnFilterToggled(self, key, checked):
+        if key not in self.filter_conditions:
+            return
+        self.filter_conditions[key] = bool(checked)
+        self.ApplyFilters()
+
+    def OnFilterKeywordChanged(self, index):
+        if self.filter_keyword_combo is None:
+            return
+        value = self.filter_keyword_combo.itemData(index)
+        self.filter_keyword = value if isinstance(value, str) else ""
+        self.ApplyFilters()
+
+    def OnFilterSearchChanged(self, text):
+        self.filter_search_text = text or ""
+        self.ApplyFilters()
+
+    def ClearFilters(self):
+        """清空所有筛选条件并重画表格（筛选栏的「清除筛选」按钮）。"""
+        self.filter_conditions = {key: False for key, _, _ in FILTER_BUTTONS}
+        self.filter_keyword = ""
+        self.filter_search_text = ""
+        for button in self.filter_buttons.values():
+            button.blockSignals(True)
+            button.setChecked(False)
+            button.blockSignals(False)
+        if self.filter_keyword_combo is not None:
+            self.filter_keyword_combo.blockSignals(True)
+            self.filter_keyword_combo.setCurrentIndex(0)
+            self.filter_keyword_combo.blockSignals(False)
+        if self.filter_search is not None:
+            self.filter_search.blockSignals(True)
+            self.filter_search.clear()
+            self.filter_search.blockSignals(False)
+        self.ApplyFilters()
+
+    def ToggleFilterBar(self):
+        """展开 / 收起筛选栏（条件本身不因收起而清空）。"""
+        self.SetFilterExpanded(not self.filter_expanded)
+
+    def SetFilterExpanded(self, expanded: bool):
+        self.filter_expanded = bool(expanded)
+        if self.filter_bar_widget is not None:
+            self.filter_bar_widget.setVisible(self.filter_expanded)
+        self.UpdateFilterToggleLabel()
+
+    def UpdateFilterToggleLabel(self):
+        """按钮文案：收起时说「展开筛选」，有筛选生效时多一句「筛选中」。"""
+        if self.btn_toggle_filter is None:
+            return
+        if self.filter_expanded:
+            text = FILTER_COLLAPSE_TEXT
+        elif self.FiltersActive():
+            text = FILTER_EXPAND_ACTIVE_TEXT
+        else:
+            text = FILTER_EXPAND_TEXT
+        self.btn_toggle_filter.setText(text)
+        self.btn_toggle_filter.setIcon(self.FilterArrowIcon(
+            self.filter_expanded, self.dark
+        ))
+        self.btn_toggle_filter.setIconSize(
+            QSize(FILTER_ARROW_SIZE, FILTER_ARROW_SIZE)
+        )
+
+    @staticmethod
+    def FilterArrowIcon(expanded: bool, dark: bool):
+        """画一颗方向随状态变的三角形：收起朝右、展开朝下。
+
+        不用字符（▶ / ▼）：它们依赖字体有没有那颗字形，缺字时界面上会变成一个
+        方框；自绘成 QIcon 就跟 QSS 的文字色一起走，深浅主题都稳。
+        """
+        pixmap = QPixmap(FILTER_ARROW_SIZE, FILTER_ARROW_SIZE)
+        pixmap.fill(Qt.transparent)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(theme.button_text_color(dark)))
+        points = (
+            ((1, 2), (9, 2), (5, 9)) if expanded
+            else ((2, 1), (9, 5), (2, 9))
+        )
+        painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in points]))
+        painter.end()
+        return QIcon(pixmap)
+
+    def FilterPresets(self):
+        """配置里的关键词预设：只收非空字符串，配置校验已经清洗过一遍。"""
+        raw = self.config.get("filter_keywords") or []
+        if not isinstance(raw, (list, tuple)):
+            return []
+        return [item for item in raw if isinstance(item, str) and item.strip()]
+
+    def UpdateFilterPresets(self):
+        """按配置重建关键词下拉框；原来选的那个还在就接着选中，没了就清掉。"""
+        combo = self.filter_keyword_combo
+        if combo is None:
+            return
+        keywords = self.FilterPresets()
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(FILTER_KEYWORD_ALL_TEXT, "")
+        for keyword in keywords:
+            combo.addItem(f"关键词：{keyword}", keyword)
+        index = combo.findData(self.filter_keyword)
+        if index < 0:
+            self.filter_keyword = ""
+            index = 0
+        combo.setCurrentIndex(index)
+        combo.blockSignals(False)
+
+    def UpdateFilterCountLabel(self):
+        """筛选栏右边那句「共 N 件」/「筛选出 X / N 件」。"""
+        if self.filter_count_label is None:
+            return
+        total = len(self.rows)
+        if self.FiltersActive():
+            shown = len(self.VisibleItemIndices())
+            text = FILTER_COUNT_ACTIVE_TEXT.format(shown=shown, total=total)
+        else:
+            text = FILTER_COUNT_TEXT.format(total=total)
+        self.filter_count_label.setText(text)
+        self.UpdateFilterToggleLabel()
 
     def ScrollToTop(self):
         self.table.scrollToTop()
@@ -3206,6 +3550,7 @@ class MainWindow(QMainWindow):
             f"已设置「{entry.name or entry.cluster_id}」的{what}，已写回 watchlist.txt"
             + self.last_note
         )
+        self.RefreshFilteredView()
         return True
 
     def ToggleFavorite(self, row):
@@ -3240,6 +3585,7 @@ class MainWindow(QMainWindow):
             f"「{entry.name or entry.cluster_id}」{what}，已写回 watchlist.txt"
             + self.last_note
         )
+        self.RefreshFilteredView()
         return True
 
     def PreviewRow(self, row):
@@ -4402,8 +4748,8 @@ class MainWindow(QMainWindow):
             return
         item = self.rows[item_index]
         table_row = self.TableRowOfItem(item_index)
-        if table_row is None:
-            return
+        # table_row 可能是 None：这件商品被筛选藏起来了。数据照样要写进缓存、
+        # 算进总结和通知，只是没有可回填的表格行；筛掉后不再命中的行也走这里
         cluster_id = item["entry"].cluster_id
         item["price_cleared"] = False  # 这一条有结果了（成没成另说），不再算「待抓取」
 
@@ -4526,8 +4872,9 @@ class MainWindow(QMainWindow):
             self.run_failed_rows.add(item_index)
         item["values"] = result  # 失败的也记下来，重建表格时不会退回"待抓取"
 
-        self.SetPriceCells(table_row, item)
-        self.SetDealCells(table_row, item)
+        if table_row is not None:
+            self.SetPriceCells(table_row, item)
+            self.SetDealCells(table_row, item)
         # 这一行的价格刚写进缓存，顶部那个时间得跟着往前走；累积那件也是同一回事
         # ——它比的就是"这行的现价相对确认那一刻"，每来一条结果它就该跟着变
         self.UpdateUpdatedLabel()
@@ -4535,14 +4882,19 @@ class MainWindow(QMainWindow):
 
         # 名称/自营徽标/店名/提示一起重画：抓取回填和首屏走同一段（见 ApplyNameCell），
         # 失败时如果原本没有名字，那里也会标出失败而不是留个"…"
-        self.ApplyNameCell(table_row, item)
-        cluster_id = item["entry"].cluster_id
+        if table_row is not None:
+            self.ApplyNameCell(table_row, item)
         if result["ok"] and result["name"]:
             item["entry"].name = result["name"]
-        if result["ok"] and result["image_url"]:
+        if result["ok"] and result["image_url"] and table_row is not None:
             img_item = self.table.item(table_row, COL_IMG)
             if img_item is not None and img_item.icon().isNull():
                 self.SetThumbnail(table_row, result["image_url"])
+        # 筛选开着时，这一条结果可能让商品刚好进入/离开筛选结果（比如刚跌破预期价）
+        if self.FiltersActive():
+            shown = self.TableRowOfItem(item_index) is not None
+            if self.ItemMatchesFilters(item) != shown:
+                self.RefreshFilteredView()
 
     def OnImageFetched(self, image_url, pixmap):
         """缩略图到手：key 是图片地址，等着它的行一起贴上。
@@ -4803,6 +5155,12 @@ class MainWindow(QMainWindow):
             if item["entry"].cluster_id != cluster_id:
                 continue
             row = self.TableRowOfItem(item_index)
+            cleared_filters = False
+            if row is None and self.FiltersActive():
+                # 被筛选藏起来了：先清掉筛选再定位，否则点了商品名什么也看不见
+                self.ClearFilters()
+                cleared_filters = True
+                row = self.TableRowOfItem(item_index)
             if row is None:
                 break
             self.RestoreMainWindow()
@@ -4816,7 +5174,10 @@ class MainWindow(QMainWindow):
             )
             self.table.setFocus()
             name = item["entry"].name or cluster_id
-            self.progress_label.setText(f"已定位到「{name}」（第 {item_index + 1} 件）")
+            self.progress_label.setText(
+                f"已定位到「{name}」（第 {item_index + 1} 件）"
+                + ("，已清除筛选" if cleared_filters else "")
+            )
             return True
         self.progress_label.setText(SUMMARY_ITEM_MISSING_TEXT)
         return False
@@ -5131,6 +5492,12 @@ class MainWindow(QMainWindow):
         self.updated_label.setStyleSheet(f"color: {theme.muted_color(dark).name()};")
         self.auto_poll_label.setStyleSheet(f"color: {theme.muted_color(dark).name()};")
         self.ack_label.setStyleSheet(f"color: {theme.muted_color(dark).name()};")
+        if self.filter_keyword_combo is not None:
+            self.filter_keyword_combo.SetDark(dark)
+        if self.filter_search is not None:
+            theme.style_placeholder(self.filter_search, dark)
+        if self.btn_toggle_filter is not None:
+            self.UpdateFilterToggleLabel()  # 三角形图标要跟着主题换色
 
     def SwitchTheme(self, dark: bool):
         """换主题：记进设置表（下次启动沿用）、装样式、重画表格。"""
@@ -5232,6 +5599,8 @@ class MainWindow(QMainWindow):
         )
         self.btn_fetch.setToolTip(self.FetchTip())
         self.table.horizontalHeaderItem(COL_LINK).setToolTip(self.LinkHeaderTip())
+        # 关键词预设可能刚改过；下拉框要跟着重列（选中的那个没了就回到「全部」）
+        self.UpdateFilterPresets()
         # 定时器上挂着的那一拍是按旧间隔排的，摘掉重挂；关掉了就空着
         self.auto_poll_timer.stop()
         self.UpdateAutoPollLabel()

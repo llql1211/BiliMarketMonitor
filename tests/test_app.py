@@ -1146,7 +1146,7 @@ CACHED_AT = "2026-09-16T10:30:00"
 def _seed_cache(
     w, price="¥50", reference=None, avg=None, sold_out=False, when=CACHED_AT,
     cluster_id="10000008780", deals=None, deals_when=None, stock=None, lowest=None,
-    fetched_when=None,
+    fetched_when=None, name="甲",
 ):
     """往缓存里塞一条「上次抓取」的价格（默认第一行那件商品）。
 
@@ -1156,7 +1156,7 @@ def _seed_cache(
     stock 给上次抓到的剩余件数，lowest 给攒下来的史低价（不传就是没记过）。
     """
     w.store.upsert_item(
-        cluster_id, "甲", None,
+        cluster_id, name, None,
         price_text=price, reference_price=reference, avg_text=avg, sold_out=sold_out,
         stock_count=stock, lowest_price=lowest, deals=deals,
     )
@@ -7713,3 +7713,218 @@ def test_categories_bar_survives_reload_and_save(window):
     assert w.category_buttons and w.category_scroll.isVisible()
     assert w.category_bar.height() > 10
     assert w.category_buttons[0].isVisible()
+
+
+# ---------------- 筛选 ----------------
+
+
+FILTER_WATCHLIST = (
+    "10000008780 | 初音未来 手办 | 20 | *\n"
+    "10000000002 | 明日方舟 徽章 | 15\n"
+    "10000000003 | 原神 立牌 | 20 | *\n"
+    "10000000004 | 崩坏 挂件 | 20\n"
+)
+
+
+def _filter_window(window, config_toml=None):
+    """四件商品：甲命中全部条件、乙都不命中、丙售罄、丁还没抓过。"""
+    w = window(FILTER_WATCHLIST, config_toml)
+    _seed_cache(
+        w, price="¥10", lowest="¥10", avg="¥15", name="初音未来 手办"
+    )
+    _seed_cache(
+        w, cluster_id="10000000002", price="¥20", lowest="¥10", avg="¥15",
+        name="明日方舟 徽章",
+    )
+    _seed_cache(
+        w, cluster_id="10000000003", price="¥10", lowest="¥10", avg="¥15",
+        sold_out=True, name="原神 立牌",
+    )
+    w.LoadWatchlist(w.watchlist_path)
+    return w
+
+
+def _table_ids(w):
+    """表格里当前显示的商品，按表格顺序（跳过分类表头行）。"""
+    return [
+        w.rows[item_index]["entry"].cluster_id
+        for item_index in w.table_items
+        if item_index is not None
+    ]
+
+
+@pytest.mark.parametrize("key, expected", [
+    ("favorite", ["10000008780", "10000000003"]),
+    ("lowest", ["10000008780"]),
+    ("target", ["10000008780"]),
+    ("avg", ["10000008780"]),
+])
+def test_filter_condition_buttons(window, key, expected):
+    """四个条件开关各自筛出对得上的商品；售罄的不参与价格比较。"""
+    w = _filter_window(window)
+
+    w.filter_buttons[key].click()
+
+    assert _table_ids(w) == expected
+    assert w.filter_count_label.text() == (
+        f"筛选出 {len(expected)} / 4 件"
+    )
+
+
+def test_filter_conditions_intersect(window):
+    """同时勾多个条件取交集。"""
+    w = _filter_window(window)
+
+    w.filter_buttons["favorite"].click()
+    w.filter_buttons["target"].click()
+
+    assert _table_ids(w) == ["10000008780"]
+    assert w.filter_count_label.text() == "筛选出 1 / 4 件"
+
+
+def test_clear_filters_restores_every_row(window):
+    """「清除筛选」把勾选、关键词和搜索词一起清掉，表格回到全部商品。"""
+    w = _filter_window(window)
+    w.filter_buttons["favorite"].click()
+    w.filter_search.setText("初音")
+    assert _table_ids(w) == ["10000008780"]
+
+    w.btn_clear_filter.click()
+
+    assert _table_ids(w) == [
+        "10000008780", "10000000002", "10000000003", "10000000004",
+    ]
+    assert w.filter_count_label.text() == "共 4 件"
+    assert not any(button.isChecked() for button in w.filter_buttons.values())
+    assert w.filter_search.text() == ""
+    assert w.filter_keyword == ""
+
+
+def test_filter_bar_starts_collapsed_and_toggle_keeps_filters(window):
+    """筛选栏默认收起；展开/收起只改显隐，已选条件和筛选结果都保留。"""
+    w = window(FILTER_WATCHLIST)
+    w.LoadWatchlist(w.watchlist_path)
+    assert not w.filter_bar_widget.isVisibleTo(w)
+    assert w.btn_toggle_filter.text() == app_module.FILTER_EXPAND_TEXT
+    collapsed_icon = w.btn_toggle_filter.icon().cacheKey()
+    assert not w.btn_toggle_filter.icon().isNull()
+
+    w.btn_toggle_filter.click()
+    assert w.filter_bar_widget.isVisibleTo(w)
+    assert w.btn_toggle_filter.text() == app_module.FILTER_COLLAPSE_TEXT
+    assert w.btn_toggle_filter.icon().cacheKey() != collapsed_icon  # 三角换了方向
+
+    w.filter_buttons["favorite"].click()
+    w.btn_toggle_filter.click()  # 收起
+    assert not w.filter_bar_widget.isVisibleTo(w)
+    assert _table_ids(w) == ["10000008780", "10000000003"]
+    assert w.btn_toggle_filter.text() == app_module.FILTER_EXPAND_ACTIVE_TEXT
+
+    w.btn_toggle_filter.click()  # 再展开，清掉筛选
+    w.btn_clear_filter.click()
+    w.btn_toggle_filter.click()  # 收起
+    assert w.btn_toggle_filter.text() == app_module.FILTER_EXPAND_TEXT
+
+
+def test_filter_keyword_presets_come_from_config(window):
+    """关键词预设按配置列进下拉框，选中后按商品名包含筛选。"""
+    w = window(FILTER_WATCHLIST, 'filter_keywords = ["初音", "原神"]\n')
+    w.LoadWatchlist(w.watchlist_path)
+    combo = w.filter_keyword_combo
+    assert [combo.itemData(i) for i in range(combo.count())] == ["", "初音", "原神"]
+
+    combo.setCurrentIndex(combo.findData("初音"))
+    assert _table_ids(w) == ["10000008780"]
+
+    combo.setCurrentIndex(0)
+    assert len(_table_ids(w)) == 4
+
+
+def test_filter_search_matches_name_id_shop_and_terms(window):
+    """搜索匹配商品名 / ID / 店铺，空格分隔的多个词都须命中。"""
+    w = window(FILTER_WATCHLIST)
+    w.store.upsert_item(
+        "10000000002", "明日方舟 徽章", None,
+        shop={"item_id": "s1", "name": "某某小店", "self": False},
+    )
+    w.LoadWatchlist(w.watchlist_path)
+
+    w.filter_search.setText("初音")
+    assert _table_ids(w) == ["10000008780"]
+
+    w.filter_search.setText("10000000003")
+    assert _table_ids(w) == ["10000000003"]
+
+    w.filter_search.setText("徽章 小店")
+    assert _table_ids(w) == ["10000000002"]
+
+    w.filter_search.setText("不存在")
+    assert _table_ids(w) == []
+
+
+def test_filter_search_matches_category_and_keeps_mapping(window):
+    """分类也能搜到；开了分类时只画命中分类的表头，商品下标映射仍对得上。"""
+    w = _category_window(window)
+    w.filter_search.setText("初音未来")
+
+    assert _table_ids(w) == ["10000000003"]
+    assert w.table.rowCount() == 2  # 表头 + 丙
+    assert w.ItemIndexAt(0) is None
+    assert w.ItemIndexAt(1) == 2
+    assert "初音未来" in w.table.item(0, 0).text()
+    assert "1 件" in w.table.item(0, 0).text()
+
+
+def test_filter_refreshes_when_a_fetch_result_changes_the_match(window):
+    """筛选开着时抓取结果让商品刚跌破预期价：结果要写进去，行也要冒出来。"""
+    w = window("10000008780 | 甲 | 40\n")
+    _seed_cache(w, price="¥50")
+    w.LoadWatchlist(w.watchlist_path)
+    w.filter_buttons["target"].click()
+    assert _table_ids(w) == []
+
+    w.OnResultReady(0, result_ok(price="¥30"))
+
+    assert _table_ids(w) == ["10000008780"]
+    assert w.store.get_item("10000008780")["price_text"] == "¥30"
+
+
+def test_hidden_item_still_records_fetch_results(window):
+    """被筛选藏起来的商品抓到结果照样写缓存，不能因为没画出来就丢掉。"""
+    w = window("10000008780 | 甲\n")
+    _seed_cache(w, price="¥50")
+    w.LoadWatchlist(w.watchlist_path)
+    w.filter_buttons["favorite"].click()  # 甲没收藏 -> 藏起来
+    assert _table_ids(w) == []
+
+    w.OnResultReady(0, result_ok(price="¥30"))
+
+    assert w.store.get_item("10000008780")["price_text"] == "¥30"
+    assert w.rows[0]["record"]["price_text"] == "¥30"
+    assert _table_ids(w) == []  # 还是不符合收藏条件
+
+
+def test_unfavoriting_hides_row_under_favorite_filter(window):
+    """「收藏」筛选开着时取消收藏，那一行要跟着消失。"""
+    w = window("10000008780 | 甲 | *\n10000000002 | 乙\n")
+    w.LoadWatchlist(w.watchlist_path)
+    w.filter_buttons["favorite"].click()
+    assert _table_ids(w) == ["10000008780"]
+
+    assert w.ToggleFavorite(w.TableRowOfItem(0)) is True
+
+    assert _table_ids(w) == []
+
+
+def test_summary_jump_clears_filter_for_hidden_item(window):
+    """总结里点了被筛选藏起来的商品：清掉筛选再定位，不能什么都不发生。"""
+    w = window("10000008780 | 甲 | *\n10000000002 | 乙\n")
+    w.LoadWatchlist(w.watchlist_path)
+    w.filter_buttons["favorite"].click()
+    assert _table_ids(w) == ["10000008780"]
+
+    assert w.OnSummaryItemClicked("10000000002") is True
+
+    assert _table_ids(w) == ["10000008780", "10000000002"]
+    assert not w.filter_buttons["favorite"].isChecked()
+    assert "已清除筛选" in w.progress_label.text()
