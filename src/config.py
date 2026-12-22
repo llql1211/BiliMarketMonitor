@@ -41,6 +41,13 @@ DEFAULTS = {
     "auto_poll_wake_seconds": 60.0,
     "auto_poll_scope": "all",
     "auto_poll_show_summary": False,
+    # 降档：没现货（售罄）且近期没有成交的商品，抓得没那么勤——按下面的
+    # 间隔抓一次就好，其余商品照常按 auto_poll_interval_minutes 抓
+    "auto_poll_downgrade_enabled": True,
+    "auto_poll_downgrade_interval_minutes": 1440.0,
+    # 「近期」的判据：缓存里最近一条成交的年龄（加上成交快照放到现在的时长）
+    # 不超过这么多天，就算近期有成交，不降档
+    "auto_poll_downgrade_no_deal_days": 7.0,
     # 企业微信推送：webhook 由用户自建的企业微信群机器人提供（地址格式见 notifier.py）。
     # 头三项是总开关、地址和限流，后面五项是各自的触发类型，互相独立
     "notify_enabled": False,
@@ -382,6 +389,9 @@ _VALIDATORS = {
     "auto_poll_wake_seconds": _check_wake_seconds,
     "auto_poll_scope": _check_enum("all", "favorite", "sold_out"),
     "auto_poll_show_summary": _check_bool,
+    "auto_poll_downgrade_enabled": _check_bool,
+    "auto_poll_downgrade_interval_minutes": _check_positive_number,
+    "auto_poll_downgrade_no_deal_days": _check_positive_number,
     "notify_enabled": _check_bool,
     "notify_wecom_webhook": _check_webhook_url,
     "notify_min_interval_seconds": _check_positive_number,

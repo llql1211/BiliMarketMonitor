@@ -249,6 +249,13 @@ data/watchlist.txt
     尤其是用户按「停止抓取」那次，他只是不要这一轮，不是不要整个功能。
   - **正在抓取时不重挂**：`OnAutoPoll` 撞上 `IsPolling()` 就直接 return，等正在跑的那轮收尾
     时统一挂。范围里一件商品都没有时也不发请求，写一句状态栏提示就重挂，否则会变成空转。
+  - **降档（`AutoPollTasks`）**：先由 `AutoPollScopeRows()` 按范围取候选，再把「缓存里售罄
+    且近期无成交」的商品（`IsDowngradedItem()`：`sold_out` 且 `HasRecentDeal()` 为假）
+    按 `auto_poll_downgrade_interval_minutes` 过滤——距上次成功抓取（`LastFetchAt()`：
+    `updated_at` 兜 `price_updated_at`）还没到间隔的跳过，其余照抓。成交的「近期」按
+    `deals_updated_at` 加成交原文里的年龄现算，认不出年龄/锚点时不降档（宁可不降，也别漏抓）；
+    缓存里一条成交都没有才是确定的近期无成交。全被跳过时写 `AUTO_POLL_DOWNGRADED_TEXT`，
+    跟范围为空那句分开。降档只管自动抓取，手动抓取仍抓全部。
   - **关掉时 `ScheduleAutoPoll()` 什么都不做**，定时器就此空着，`closeEvent` 里再 `stop()`
     一次收尾。
 - **`Notifier(QObject)`**：推送跟拉图一个路子，**一次发送一个 daemon 线程**，
@@ -769,7 +776,7 @@ pixi run shot           # 出图在 tmp/out/，每个场景深色/浅色各一�
 | 清单接受的写法 | `links.parse_line()` / `_split_fields()`；分类表头在 `links.parse_section()` |
 | 分类的显示、表头行、跳转按钮、右键移动 | `app.RenderTable()` / `FillHeaderRow()` / `UpdateCategoryBar()` / `OnTableContextMenu()` / `MoveSelectedToCategory()`；行号映射见 `ItemIndexAt()` / `TableRowOfItem()`；开关是 `config.categories_enabled`，样色在 `theme.section_*_color()` |
 | 收藏的写回、回滚与星标 | 交互在 `app.ToggleFavorite()`；清单那段在 `links.parse_line()` / `_strip_favorite()`，缓存那列由 `store.sync()` / `set_favorite()` 写，星标颜色在 `theme.favorite_color()` |
-| 自动抓取的间隔、范围与总结开关 | `data/config.toml` 的 `auto_poll_*` 五项，校验在 `config.py`；调度在 `app.ScheduleAutoPoll()` / `OnAutoPoll()` / `AutoPollTasks()`；「一觉醒来补上错过的这一拍」靠 `app.AutoPollDue()`（monotonic + 墙钟两个期限）与一次等待上限 `auto_poll_wake_seconds`（`app.AutoPollWakeMs()`） |
+| 自动抓取的间隔、范围、总结开关与降档 | `data/config.toml` 的 `auto_poll_*` 各项，校验在 `config.py`；调度在 `app.ScheduleAutoPoll()` / `OnAutoPoll()` / `AutoPollScopeRows()` / `AutoPollTasks()`；降档判据在 `app.IsDowngradedItem()` / `HasRecentDeal()` / `DowngradeDue()` / `LastFetchAt()`；「一觉醒来补上错过的这一拍」靠 `app.AutoPollDue()`（monotonic + 墙钟两个期限）与一次等待上限 `auto_poll_wake_seconds`（`app.AutoPollWakeMs()`） |
 | 企业微信推送的开关、地址、限流 | `data/config.toml` 的 `notify_*` 八项，校验在 `config.py`；正文在 `app.BuildNotifyMarkdown()`，发送在 `notifier.py` |
 | 推送消息长什么样 | `app.BuildNotifyMarkdown()`（分块与超长截断）+ `notifier._post_wecom()`（报文格式）；改完看 `status-notify*` 场景出图 |
 | 哪类变化才推（触发条件、边沿判据、合并口径） | `app.NotifyTags()`；开关是 `config.py` 里的 `notify_on_*` 五项；测试在 `tests/test_app.py` 的「触发判定」一节 |

@@ -180,11 +180,15 @@ auto_poll_interval_minutes = 30   # 自动抓取间隔（分钟），从上一�
 auto_poll_wake_seconds = 60       # 每隔多少秒核对一次是否到点（也是休眠后最晚多久补抓）
 auto_poll_scope = "all"           # all / favorite / sold_out
 auto_poll_show_summary = false    # 自动抓取跑完是否弹总结
+auto_poll_downgrade_enabled = true          # 没货且近期无成交的商品降档
+auto_poll_downgrade_interval_minutes = 1440 # 降档商品多久抓一次（分钟）
+auto_poll_downgrade_no_deal_days = 7        # 多少天没成交算「近期无成交」
 ```
 
 - **间隔从上一轮结束算起**，不从上一次开始算：某轮抓得慢只会把下一轮往后推，不会两轮叠在一起。
 - **`auto_poll_scope` 决定抓哪些**：`all` 是清单里全部商品；`favorite` 只抓收藏了的那几件；`sold_out` 只抓缓存里记着「已售罄」的——刚加进来、一轮都还没抓过的商品不算售罄，得先手动抓一轮进了缓存才算数。
 - **自动抓取跑完不弹总结**（配置里 `auto_poll_show_summary = true` 才弹），省得挂着的时候被窗口打断；手动抓取照旧每轮都弹。
+- **没货且近期没成交的商品降档**：缓存里记着「已售罄」、并且最近一条成交的年龄超过 `auto_poll_downgrade_no_deal_days` 天（或一条成交都没有）的商品，不会每轮都抓，而是隔 `auto_poll_downgrade_interval_minutes` 分钟（默认 1440，即一天）才抓一次；其余商品照旧按 `auto_poll_interval_minutes` 抓。`auto_poll_downgrade_enabled = false` 可关闭降档；手动「开始抓取」不受影响，总是抓全部。
 - **自动和手动不撞车**：自动那一拍要是正赶上手动抓取在跑，这一拍直接跳过，等当前这轮收尾再重新挂上。
 - **电脑休眠/待机回来会补上错过的这一拍**：间隔按真实流逝的时间算，睡过去的那几个小时也算在内；醒来后最多等一个「到点核对间隔」（默认 60 秒，见下面 `auto_poll_wake_seconds`）就会自己抓一轮，不会从头再等一个完整间隔。
 - 抓取时状态栏会写明是自动抓的、抓的哪一档，如 `自动抓取（收藏）3/12`；手动抓取还是原来的 `查询中 3/12`。
@@ -347,6 +351,9 @@ auto_poll_show_summary = false    # 自动抓取跑完是否弹总结
 | `auto_poll_wake_seconds` | `60` | 定时器每隔多久核对一次「到点没有」（秒），取值 1～3600。它也是电脑休眠唤醒后最晚多久补抓的上限：设小了醒来补得快、空醒得勤，设大了更省电、醒来可能要等这么久 |
 | `auto_poll_scope` | `"all"` | 自动抓取的范围：`all` 全部 / `favorite` 仅收藏 / `sold_out` 仅售罄。写错了按 `all` 处理 |
 | `auto_poll_show_summary` | `false` | 自动抓取跑完是否也弹抓取总结 |
+| `auto_poll_downgrade_enabled` | `true` | 是否对「已售罄且近期无成交」的商品降档抓取 |
+| `auto_poll_downgrade_interval_minutes` | `1440` | 降档商品的抓取间隔（分钟），默认一天一次。必须大于 0 |
+| `auto_poll_downgrade_no_deal_days` | `7` | 最近一条成交的年龄超过多少天（按抓取时刻推算到现在）就算「近期无成交」。必须大于 0 |
 | `notify_enabled` | `false` | 是否启用企业微信推送。只认 `true` / `false` |
 | `notify_wecom_webhook` | `""` | 企业微信群机器人的 webhook 地址，自备。留空表示不想推送；填了但不是企业微信的地址会被忽略。**这是敏感信息**，别外传、别提交进仓库 |
 | `notify_min_interval_seconds` | `60` | 两次推送的最小间隔（秒）。必须大于 0 |

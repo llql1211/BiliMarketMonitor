@@ -1146,6 +1146,7 @@ CACHED_AT = "2026-09-16T10:30:00"
 def _seed_cache(
     w, price="¥50", reference=None, avg=None, sold_out=False, when=CACHED_AT,
     cluster_id="10000008780", deals=None, deals_when=None, stock=None, lowest=None,
+    fetched_when=None,
 ):
     """往缓存里塞一条「上次抓取」的价格（默认第一行那件商品）。
 
@@ -1159,11 +1160,18 @@ def _seed_cache(
         price_text=price, reference_price=reference, avg_text=avg, sold_out=sold_out,
         stock_count=stock, lowest_price=lowest, deals=deals,
     )
+    if fetched_when is None:
+        fetched_when = when
     with w.store.conn:
         w.store.conn.execute(
             "UPDATE items SET price_updated_at = ? WHERE cluster_id = ?",
             (when, cluster_id),
         )
+        if fetched_when is not None:
+            w.store.conn.execute(
+                "UPDATE items SET updated_at = ? WHERE cluster_id = ?",
+                (fetched_when, cluster_id),
+            )
         if deals is not None:
             w.store.conn.execute(
                 "UPDATE items SET deals_updated_at = ? WHERE cluster_id = ?",
@@ -2934,6 +2942,85 @@ def test_auto_poll_tasks_sold_out_needs_a_past_fetch(window):
     ))
     w.LoadWatchlist(w.watchlist_path)
     assert w.AutoPollTasks() == []
+
+
+def _iso_ago(**kwargs):
+    """now 往前推一段，返回缓存里那种 ISO 时刻串。"""
+    return (datetime.now() - timedelta(**kwargs)).isoformat(timespec="seconds")
+
+
+def test_auto_poll_downgrades_sold_out_without_recent_deals(window):
+    """售罄且近期没成交的商品降档：没到降档间隔就不抓，其余商品照抓。"""
+    w = window("10000008780 | 甲\n10000000002 | 乙\n", config_toml=_auto_toml())
+    when = _iso_ago(hours=12)  # 普通间隔 30 分钟早过了，但降档间隔 24 小时还没到
+    _seed_cache(w, sold_out=True, when=when, fetched_when=when)  # 甲：售罄、无成交
+    _seed_cache(
+        w, cluster_id="10000000002", sold_out=False, when=when, fetched_when=when
+    )  # 乙：在售
+    w.LoadWatchlist(w.watchlist_path)
+
+    assert _row_ids(w.AutoPollTasks()) == ["10000000002"]
+
+
+@pytest.mark.parametrize("age_days, expected", [(0.5, []), (2, ["10000008780"])])
+def test_auto_poll_downgraded_item_catches_up_after_interval(
+    window, age_days, expected
+):
+    """降档商品到降档间隔了就照常抓，不要求它永远不抓。"""
+    w = window("10000008780 | 甲\n", config_toml=_auto_toml())
+    when = _iso_ago(days=age_days)
+    _seed_cache(w, sold_out=True, when=when, fetched_when=when)
+    w.LoadWatchlist(w.watchlist_path)
+
+    assert _row_ids(w.AutoPollTasks()) == expected
+
+
+def test_auto_poll_downgrade_respects_recent_deals(window):
+    """售罄但有近期成交的商品不降档；成交都很老（或一条没有）才降档。"""
+    w = window("10000008780 | 甲\n10000000002 | 乙\n", config_toml=_auto_toml())
+    when = _iso_ago(hours=12)
+    recent = [{"price": "¥10", "time": "1天前"}]
+    stale = [{"price": "¥10", "time": "10天前"}]
+    _seed_cache(
+        w, sold_out=True, when=when, fetched_when=when,
+        deals=recent, deals_when=when,
+    )  # 甲：近期有成交 -> 不降档
+    _seed_cache(
+        w, cluster_id="10000000002", sold_out=True, when=when, fetched_when=when,
+        deals=stale, deals_when=when,
+    )  # 乙：成交很久了 -> 降档且没到间隔 -> 跳过
+    w.LoadWatchlist(w.watchlist_path)
+
+    assert _row_ids(w.AutoPollTasks()) == ["10000008780"]
+
+
+def test_auto_poll_downgrade_can_be_disabled(window):
+    """关掉降档后，售罄且近期无成交的商品也照旧按普通间隔抓。"""
+    w = window(
+        "10000008780 | 甲\n",
+        config_toml=_auto_toml(auto_poll_downgrade_enabled="false"),
+    )
+    when = _iso_ago(hours=12)
+    _seed_cache(w, sold_out=True, when=when, fetched_when=when)
+    w.LoadWatchlist(w.watchlist_path)
+
+    assert _row_ids(w.AutoPollTasks()) == ["10000008780"]
+
+
+def test_auto_poll_all_downgraded_skips_with_its_own_message(window, monkeypatch):
+    """范围里的商品都在降档间隔内：跳过并说清楚，下一拍照样挂上。"""
+    w = window("10000008780 | 甲\n", config_toml=_auto_toml())
+    when = _iso_ago(hours=12)
+    _seed_cache(w, sold_out=True, when=when, fetched_when=when)
+    w.LoadWatchlist(w.watchlist_path)
+    made = _record_pollers(monkeypatch)
+    _due_now(w)
+
+    w.OnAutoPoll()
+
+    assert made == []
+    assert w.progress_label.text() == app_module.AUTO_POLL_DOWNGRADED_TEXT
+    assert w.auto_poll_timer.isActive()
 
 
 def test_auto_poll_skips_the_tick_while_polling(window, monkeypatch):

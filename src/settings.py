@@ -155,6 +155,21 @@ FIELDS = (
         "自动抓完也弹总结；不勾就只写一句到状态栏",
         "auto",
     ),
+    Field(
+        "auto_poll_downgrade_enabled", "没货且近期无成交时降档", BOOL,
+        "售罄且近期没成交的商品按更长的间隔抓，省请求",
+        "auto",
+    ),
+    Field(
+        "auto_poll_downgrade_interval_minutes", "降档抓取间隔（分钟）", NUMBER,
+        "降档商品多久抓一次，默认 1440 即一天一次",
+        "auto", hint="1440",
+    ),
+    Field(
+        "auto_poll_downgrade_no_deal_days", "近期无成交判定（天）", NUMBER,
+        "多少天内没有成交就算「近期无成交」，默认 7 天",
+        "auto", hint="7",
+    ),
     # ---- 企业微信推送 ----
     Field(
         "notify_enabled", "启用企业微信推送", BOOL,

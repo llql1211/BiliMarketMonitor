@@ -175,15 +175,17 @@ FAVORITE_HEADER_TIP = (
     "存在 watchlist.txt 里（行尾那段 | *），跟着清单一起备份，抓取动不了它"
 )
 
-# 自动抓取（配置项见 config.DEFAULTS 的 auto_poll_* 五项）
+# 自动抓取（配置项见 config.DEFAULTS 的 auto_poll_* 各项）
 AUTO_SCOPE_LABELS = {"all": "全部", "favorite": "收藏", "sold_out": "售罄"}
 AUTO_POLL_OFF_TEXT = "自动：关"
 AUTO_POLL_LABEL_TIP = (
-    "自动抓取的状态，由 config.toml 里的 auto_poll_* 五项决定\n"
+    "自动抓取的状态，由 config.toml 里的 auto_poll_* 各项决定\n"
     "间隔从上一轮结束算起，所以不会因为某轮抓得慢就把下一轮叠上来\n"
+    "没货且近期没成交的商品会降档，按更长的降档间隔抓\n"
     "关掉时显示「自动：关」；这几项在「设置」窗口里改，改完就重挂定时器"
 )
 AUTO_POLL_EMPTY_TEXT = "自动抓取：本次范围内没有商品，已跳过"
+AUTO_POLL_DOWNGRADED_TEXT = "自动抓取：本次范围内的商品都在降档间隔内，已跳过"
 
 # 企业微信推送（配置项见 config.DEFAULTS 的 notify_* 八项）
 # 成功那句文案由 notifier 自己发过来（见 Notifier._work），这里只管显示
@@ -4156,15 +4158,19 @@ class MainWindow(QMainWindow):
             return
         self.auto_poll_due = None
         self.auto_poll_due_wall = None
-        tasks = self.AutoPollTasks()
+        scope_rows = self.AutoPollScopeRows()
+        tasks = self.AutoPollTasks(scope_rows)
         if not tasks:
-            self.progress_label.setText(AUTO_POLL_EMPTY_TEXT)
+            # 范围里本来就没商品，和商品都在降档间隔内被跳过，是两回事
+            self.progress_label.setText(
+                AUTO_POLL_DOWNGRADED_TEXT if scope_rows else AUTO_POLL_EMPTY_TEXT
+            )
             self.ScheduleAutoPoll()
             return
         self.StartFetch(tasks, source="auto")
 
-    def AutoPollTasks(self):
-        """本次自动抓取该抓哪几行：按 auto_poll_scope 从清单里筛。
+    def AutoPollScopeRows(self):
+        """按 auto_poll_scope 从清单里筛出候选商品下标（还没做降档过滤）。
 
         售罄的判据取自缓存里上一轮的结果，刚加进来还没抓过的商品不算售罄，
         所以「仅售罄」的范围要等抓过至少一轮才铺得开。
@@ -4177,6 +4183,88 @@ class MainWindow(QMainWindow):
             if scope == "sold_out" and not (item["record"] or {}).get("sold_out"):
                 continue
             rows.append(i)
+        return rows
+
+    @staticmethod
+    def LastFetchAt(record):
+        """缓存记录里最近一次成功抓取的时刻（datetime）；认不出返回 None。
+
+        updated_at 每次成功抓取都会刷新（哪怕这轮没给价格），所以拿它当主口径；
+        price_updated_at 是同一份数据里的价格时刻，老缓存万一少了 updated_at
+        还能拿它兜底。deals_updated_at 不参与：新插入的行即使没有成交也会被
+        store 写上这个时刻，拿它比会把「从没成交过」误当成刚抓过。
+        """
+        record = record or {}
+        stamps = [
+            _parse_stamp(record.get(key))
+            for key in ("updated_at", "price_updated_at")
+        ]
+        stamps = [stamp for stamp in stamps if stamp is not None]
+        return max(stamps) if stamps else None
+
+    def HasRecentDeal(self, item) -> bool:
+        """缓存里有没有「近期成交」（判据见 auto_poll_downgrade_no_deal_days）。
+
+        缓存只存成交原文（「9小时前」）和快照抓取时刻，所以按「原文年龄 + 快照
+        放到现在过了多久」现算。三种认不出的情况按「有近期成交」算，宁可不降档
+        也不要漏掉补货/新成交：一条成交都没有才是确定的「近期没成交」。
+        """
+        record = item["record"] or {}
+        deals, anchor = store.cached_deals_of(record)
+        if not deals:
+            return False
+        elapsed = _elapsed_since(anchor)
+        if elapsed is None:
+            return True
+        limit = self.config["auto_poll_downgrade_no_deal_days"] * 86400
+        for deal in deals:
+            age = parser.parse_relative_time(deal.get("time"))
+            if age is None:
+                return True
+            if age + elapsed <= limit:
+                return True
+        return False
+
+    def IsDowngradedItem(self, item) -> bool:
+        """这件商品该不该降档：缓存里记着售罄，而且近期没有成交。"""
+        record = item["record"] or {}
+        if not record.get("sold_out"):
+            return False
+        return not self.HasRecentDeal(item)
+
+    def DowngradeDue(self, item, now=None) -> bool:
+        """降档商品这一拍该不该抓。
+
+        距上次成功抓取还不到降档间隔就跳过；从没抓过、时刻认不出或时钟倒挂
+        （抓取时间在未来）都按「该抓」处理——宁可多抓一次，也别把一件商品
+        因为一条坏时间戳永远晾着。
+        """
+        last = self.LastFetchAt((item["record"] or {}))
+        if last is None:
+            return True
+        now = now or datetime.now()
+        elapsed = (now - last).total_seconds()
+        if elapsed < 0:
+            return True
+        return elapsed >= self.config["auto_poll_downgrade_interval_minutes"] * 60
+
+    def AutoPollTasks(self, scope_rows=None):
+        """本次自动抓取真正要抓的商品 [(下标, LinkEntry)]。
+
+        先按 auto_poll_scope 取候选，再把降档商品里还没到降档间隔的剔掉；
+        其余（在售的、挂降档开关的、降档已到点的）照抓。降档只影响自动抓取，
+        手动「开始抓取」永远抓全部。
+        """
+        if scope_rows is None:
+            scope_rows = self.AutoPollScopeRows()
+        rows = list(scope_rows)
+        if self.config["auto_poll_downgrade_enabled"]:
+            now = datetime.now()
+            rows = [
+                i for i in rows
+                if not self.IsDowngradedItem(self.rows[i])
+                or self.DowngradeDue(self.rows[i], now)
+            ]
         return [(i, self.rows[i]["entry"]) for i in rows]
 
     def FetchProgressPrefix(self) -> str:
