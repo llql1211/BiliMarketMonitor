@@ -6,7 +6,7 @@
 - 发布时：把 [未发布] 改为“[X.Y.Z] - 日期”，再在最上面新建空的 [未发布]，并补版本对比链接。
 - 因严重 bug 撤下的版本标 [YANKED]，不要删掉条目。
 - 版本号不带 v，git tag 带 v；compare 链接里的版本号与实际 tag 名逐字一致。
-- 本仓库此前没有 changelog，从本条开始记录；首个版本发布时再补 compare 链接。
+- 本仓库从 0.1.0 开始记录；[0.1.0] 之前没有可对比的上一个版本，因此链到 release 页。
 -->
 
 # Changelog
@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0
 and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/).
 
 ## [未发布]
+
+## [0.1.0] - 2026-12-22
 
 ### Added
 
@@ -41,3 +43,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/lang/zh-CN/
 - 走势图里官方成交的成交量柱之前整根右偏半个柱宽，跟当天那一列对不齐；现在与本机推算的灰柱一样以列中线为轴居中。
 - 预期价一列的货币符号改用半角 `¥`，去掉了它跟数字之间看着像空格的空隙。
 - 自动抓取选择不弹总结窗口时，跑完仍会更新「上次总结」并点亮首页的「查看上次总结」按钮，不再出现按钮点不了的情况。
+
+[未发布]: <https://github.com/llql1211/BiliMarketMonitor/compare/v0.1.0...HEAD>
+[0.1.0]: <https://github.com/llql1211/BiliMarketMonitor/releases/tag/v0.1.0>
