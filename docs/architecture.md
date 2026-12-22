@@ -520,14 +520,17 @@ GET https://mall.bilibili.com/mall-c-search/items/info?itemsId=<item_id>&shopId=
 
 **上一次总结留一份**（`app.ShowSummary` / `app.OnShowLastSummary`）
 
-一轮正常跑完弹总结时，顺手把 `run_changes` / `run_deals` / `run_targets` /
+一轮正常跑完时，顺手把 `run_changes` / `run_deals` / `run_targets` /
 `run_total` / `run_failures` / `run_elapsed` 这一组引用整体留一份到
 `MainWindow.last_summary` 里，供顶部「查看上次总结」按钮再弹出来。
+录快照（`RecordSummary`）和弹不弹窗口（`MaybeShowSummary` / `ShowSummary`）分开：
+自动抓取配置成不弹窗口时照样录快照并点亮按钮。
 
 - **只留一份，不做栈**：用户要的是"刚才那轮"，回溯更远的去看表格就行。
   下一轮正常跑完时会整体替换掉这一份，没有清理逻辑，也不占地方。
-- **只在那条会弹窗口的路径上录**：中途「停止抓取」不弹总结（半份数据当
-  总结会误导），也就**不覆盖** `last_summary`——用户之前看过的那轮还在。
+- **正常跑完就录，弹不弹窗口都算**：自动抓取不弹窗时也录快照、点亮「查看上次总结」；
+  只有中途「停止抓取」不录也不弹（半份数据当总结会误导），也就**不覆盖**
+  `last_summary`——用户之前看过的那轮还在。
 - **引用而不是拷贝**：`StartFetch()` 里那几个字段是整段重新赋值的（`self.run_changes = []`），
   旧列表整体被搁置，不会因为下一轮清空字段就跟着变空。
 - **主题切换跟着走**：`SwitchTheme` 里那一句 `summary_dialog.SetDark(...)`

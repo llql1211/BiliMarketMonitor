@@ -4606,16 +4606,20 @@ class MainWindow(QMainWindow):
 
         自动抓取是没人看着的时候跑的，每半小时弹一个窗口只会把桌面糊满；
         想看结果随时看表格就行，所以默认只有手动抓取才弹。
+
+        不弹窗口不等于这一轮没有总结：快照照样录下来，「查看上次总结」按钮
+        跟着点亮，用户回头点它还能看到这一轮的内容（见 RecordSummary）。
         """
         if self.fetch_source == "auto" and not self.config["auto_poll_show_summary"]:
+            self.RecordSummary()
             return
         self.ShowSummary()
 
-    def ShowSummary(self):
-        """弹总结窗口，说清这一轮的涨跌、新成交和到价（见 SummaryDialog）。
+    def RecordSummary(self):
+        """把这一轮的结果录成「上次总结」快照，并点亮查看按钮。
 
-        只在正常跑完时弹：中途「停止抓取」那一轮只抓了一半，拿半份数据当
-        "总结"很容易让人以为其余商品没变化——那种情况该看的是表格里的「--」。
+        跟弹不弹窗口分开：自动抓取默认不弹窗口，但这一轮同样跑完了，
+        「查看上次总结」该能看回来；「停止抓取」那轮不调用这里，半份数据不当总结。
         """
         # 录一份快照：用户关了窗口之后还能按「查看上次总结」看回来。
         # 引用整份列表而不是逐项拷贝：StartFetch() 重新赋值 run_changes 等
@@ -4629,6 +4633,14 @@ class MainWindow(QMainWindow):
             "elapsed": self.run_elapsed,
         }
         self.btn_last_summary.setEnabled(True)
+
+    def ShowSummary(self):
+        """弹总结窗口，说清这一轮的涨跌、新成交和到价（见 SummaryDialog）。
+
+        只在正常跑完时弹：中途「停止抓取」那一轮只抓了一半，拿半份数据当
+        "总结"很容易让人以为其余商品没变化——那种情况该看的是表格里的「--」。
+        """
+        self.RecordSummary()
         self._OpenSummaryDialog(self.last_summary)
 
     def OnShowLastSummary(self):

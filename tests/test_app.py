@@ -3208,6 +3208,30 @@ def test_auto_poll_run_does_not_pop_a_summary(window, monkeypatch, wait_until):
     assert w.auto_poll_timer.isActive()  # 跑完这一轮，下一拍已经挂好了
 
 
+def test_auto_poll_without_summary_still_records_last_summary(
+    window, monkeypatch, wait_until
+):
+    """自动抓取不弹窗也照样录「上次总结」，按钮点亮、按回去能看这一轮。"""
+    w = window("10000008780 | 甲\n", config_toml=_auto_toml())
+    _seed_cache(w, price="¥50")
+    w.LoadWatchlist(w.watchlist_path)
+    monkeypatch.setattr(
+        client, "fetch_cluster", _fetch_by_id({"10000008780": raw_ok(name="甲", price="¥44")})
+    )
+    monkeypatch.setattr(w.image_fetcher, "fetch", lambda row, url: None)
+
+    _due_now(w)
+    w.OnAutoPoll()
+    assert _wait_run(w, wait_until)
+
+    assert w.summary_dialog is None  # 没弹窗
+    assert w.btn_last_summary.isEnabled()  # 但按钮该亮了
+    assert w.last_summary is not None
+    w.btn_last_summary.click()
+    assert w.summary_dialog is not None
+    assert w.summary_dialog.headline.text() == "本次 1 项：降价 1"
+
+
 def test_auto_poll_pops_a_summary_when_asked(window, monkeypatch, wait_until):
     """配置里要总结的话，自动抓取照弹（判据是配置，不是谁发起的）。"""
     w = window("10000008780 | 甲\n", config_toml=_auto_toml(
